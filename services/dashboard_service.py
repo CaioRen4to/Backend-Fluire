@@ -89,10 +89,10 @@ class DashboardService:
             cursor = connection.cursor()
             cursor.execute(
                 """
-                SELECT DAYOFWEEK(data_presenca) as dia, COUNT(*) as total
+                SELECT EXTRACT(DOW FROM data_presenca) as dia, COUNT(*) as total
                 FROM frequencias
                 WHERE presente = 1
-                GROUP BY DAYOFWEEK(data_presenca)
+                GROUP BY EXTRACT(DOW FROM data_presenca)
                 """
             )
             rows = cursor.fetchall()
@@ -101,7 +101,9 @@ class DashboardService:
 
             contagem = {i: 0 for i in range(1, 8)}
             for row in rows:
-                contagem[row.get('dia', 0)] = row.get('total', 0)
+                dia = int(row.get('dia', 0))
+                dia_semana = 7 if dia == 0 else dia
+                contagem[dia_semana] = row.get('total', 0)
 
             max_valor = max(contagem.values()) if contagem.values() else 0
             resultado = []

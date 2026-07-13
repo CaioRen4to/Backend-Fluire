@@ -1,15 +1,23 @@
-import pymysql
-from pymysql.cursors import DictCursor
-from dotenv import load_dotenv
 import os
+from dotenv import load_dotenv
+import psycopg2
+from psycopg2.extras import DictCursor
 
 load_dotenv()
 
+
 def get_connection():
-    return pymysql.connect(
-        host=os.getenv('DB_HOST'),
-        user=os.getenv('DB_USER'),
-        password=os.getenv('DB_PASSWORD'),
-        database=os.getenv('DB_NAME'),
-        cursorclass=DictCursor
-    ) 
+    database_url = os.getenv("DATABASE_URL")
+
+    if database_url:
+        return psycopg2.connect(database_url, cursor_factory=DictCursor)
+
+    return psycopg2.connect(
+        host=os.getenv("DB_HOST"),
+        port=os.getenv("DB_PORT", "5432"),
+        user=os.getenv("DB_USER"),
+        password=os.getenv("DB_PASSWORD"),
+        dbname=os.getenv("DB_NAME"),
+        sslmode=os.getenv("DB_SSLMODE", "require"),
+        cursor_factory=DictCursor,
+    )
