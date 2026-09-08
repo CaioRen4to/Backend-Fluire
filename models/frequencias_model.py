@@ -1,8 +1,5 @@
 from config.database import get_connection
 
-# Model para gerenciar as frequências dos alunos nas aulas
-# O campo presente é representado como booleano no PostgreSQL, com 1/0 mantidos para compatibilidade da API.
-
 def buscar_todas_frequencias():
     try:
         connection = get_connection()
@@ -35,6 +32,22 @@ def buscar_frequencias_por_aula(aula_id):
         raise Exception(f"Erro ao buscar frequências por aula: {str(e)}")
 
 
+def buscar_frequencias_por_id(id):
+    try:
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        cursor.execute("SELECT * FROM frequencias WHERE id = %s", (id,))
+        frequencias = cursor.fetchone()
+
+        cursor.close()
+        connection.close()
+
+        return frequencias
+    except Exception as e:
+        raise Exception(f"Erro ao buscar frequência por id: {str(e)}")
+
+
 def verificar_frequencia_existente(aula_id, aluno_id):
     try:
         connection = get_connection()
@@ -57,13 +70,15 @@ def inserir_frequencia(aula_id, aluno_id, presente, data_presenca):
         cursor = connection.cursor()
 
         cursor.execute(
-            "INSERT INTO frequencias (aula_id, aluno_id, presente, data_presenca) VALUES (%s, %s, %s, %s)",
-            (aula_id, aluno_id, presente, data_presenca),
+            "INSERT INTO frequencias (aula_id, aluno_id, presente, data_presenca) VALUES (%s, %s, %s, %s) RETURNING id",
+            (aula_id, aluno_id, bool(presente), data_presenca),
         )
         connection.commit()
-
+        ret = cursor.fetchone()
+        
         cursor.close()
         connection.close()
+        return ret
     except Exception as e:
         raise Exception(f"Erro ao inserir frequência: {str(e)}")
 
@@ -75,7 +90,7 @@ def atualizar_frequencia(id, presente):
 
         cursor.execute(
             "UPDATE frequencias SET presente = %s WHERE id = %s",
-            (presente, id),
+            (bool(presente), id),
         )
         connection.commit()
 
