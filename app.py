@@ -16,6 +16,7 @@ import os
 
 load_dotenv()
 app = Flask(__name__)
+app.url_map.strict_slashes = False
 app.json = FluireJSONProvider(app)
 Pmail = Mail(app)
 CORS(app)
