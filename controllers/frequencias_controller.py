@@ -36,6 +36,7 @@ def registrar_frequencias_controller():
     aula_id = dados.get("aula_id")
     aluno_id = dados.get("aluno_id")
     presente = dados.get("presente")
+    data_presenca = dados.get("data_presenca")
 
     if not aula_id:
         return jsonify({
@@ -55,7 +56,7 @@ def registrar_frequencias_controller():
     validar_presente(presente)
 
     try:
-        resultado = registrar_frequencias_service(aula_id, aluno_id, presente)
+        resultado = registrar_frequencias_service(aula_id, aluno_id, presente, data_presenca)
         return jsonify(resultado), 201
     except Exception as e:
         return jsonify({
