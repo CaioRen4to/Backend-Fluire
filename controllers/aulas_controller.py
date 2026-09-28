@@ -1,7 +1,20 @@
 
 from flask import request, jsonify
+from datetime import date
 from models.aulas_model import *
 from flask_jwt_extended import jwt_required, get_jwt_identity
+
+
+def campos_data_aula(dados):
+    valor = dados.get("data_aula") or dados.get("data")
+    try:
+        data = date.fromisoformat(valor)
+        if data.isoformat() != valor:
+            raise ValueError()
+    except (TypeError, ValueError):
+        raise ValueError("Data da aula obrigatória no formato AAAA-MM-DD")
+    dias = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
+    return valor, dias[data.weekday()]
 
 @jwt_required()
 
@@ -13,7 +26,10 @@ def criar_aula_controller():
     horario_inicio = dados.get("horario_inicio")
     horario_fim = dados.get("horario_fim")
     frequencias = dados.get("frequencias") or dados.get("frequencia")
-    dia_semana = dados.get("dia_semana")
+    try:
+        data_aula, dia_semana = campos_data_aula(dados)
+    except ValueError as erro:
+        return jsonify({"erro": str(erro)}), 400
     usuario_logado_id = int(get_jwt_identity())
 
     if not nome:
@@ -47,7 +63,7 @@ def criar_aula_controller():
         }), 400
 
     try:
-        aula_id = AulasModel.criar_aula(nome, usuario_id, horario_inicio, horario_fim, frequencias, dia_semana, usuario_logado_id)
+        aula_id = AulasModel.criar_aula(nome, usuario_id, horario_inicio, horario_fim, frequencias, data_aula, dia_semana, usuario_logado_id)
         return jsonify({
             "id": aula_id
         }), 201
@@ -93,7 +109,10 @@ def atualizar_aula_controller(id):
     horario_inicio = dados.get("horario_inicio")
     horario_fim = dados.get("horario_fim")
     frequencias = dados.get("frequencias") or dados.get("frequencia")
-    dia_semana = dados.get("dia_semana")
+    try:
+        data_aula, dia_semana = campos_data_aula(dados)
+    except ValueError as erro:
+        return jsonify({"erro": str(erro)}), 400
     usuario_logado_id = get_jwt_identity()
 
     aula_existente = AulasModel.buscar_aula_por_id(id)
@@ -103,7 +122,7 @@ def atualizar_aula_controller(id):
             "erro": "Aula não encontrada"
         }), 404
 
-    AulasModel.atualizar_aula(id, nome, usuario_id, horario_inicio, horario_fim, frequencias, dia_semana, usuario_logado_id)
+    AulasModel.atualizar_aula(id, nome, usuario_id, horario_inicio, horario_fim, frequencias, data_aula, dia_semana, usuario_logado_id)
 
     return jsonify({
         "mensagem": "Aula atualizada com sucesso"
