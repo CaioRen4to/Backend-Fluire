@@ -57,7 +57,7 @@ class AulaAlunosModel:
             with connection.cursor() as cursor:
                 cursor.execute("""
                     SELECT aa.id, aa.aula_id, a.nome, a.horario_inicio,
-                           a.horario_fim, a.dia_semana, a.frequencia,
+                           a.horario_fim, a.data_aula, a.dia_semana, a.frequencia,
                            aa.created_at
                     FROM aula_alunos aa
                     INNER JOIN aulas a ON aa.aula_id = a.id

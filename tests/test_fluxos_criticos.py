@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import MagicMock, patch
 
 from flask import Flask
@@ -10,6 +10,7 @@ from models import aula_alunos_model, usuario_model
 from routes.aula_alunos_routes import aula_alunos_bp
 from routes.usuarios_routes import usuarios_bp
 from services.dashboard_service import DashboardService
+from services import frequencias_service
 
 
 class RotasUsuariosTest(unittest.TestCase):
@@ -60,6 +61,14 @@ class RotasUsuariosTest(unittest.TestCase):
         atualizar.assert_called_once()
         deletar.assert_called_once_with(1)
 
+    @patch.object(usuarios_controller.UsuarioModel, "atualizar_usuario", return_value=True)
+    def test_usuario_pode_atualizar_perfil_sem_trocar_senha(self, atualizar):
+        payload = {"nome": "Teste", "email": "teste@example.com"}
+        resposta = self.client.put("/usuarios/1", json=payload, headers=self.headers)
+
+        self.assertEqual(resposta.status_code, 200)
+        atualizar.assert_called_once_with(1, "Teste", "teste@example.com", None)
+
 
 class UsuarioModelTest(unittest.TestCase):
     def _conexao(self, retorno):
@@ -98,6 +107,22 @@ class UsuarioModelTest(unittest.TestCase):
         usuario_model.UsuarioModel.buscar_todos_usuarios()
         self.assertNotIn("senha", cursor.execute.call_args.args[0].lower())
 
+    @patch("models.usuario_model.get_connection")
+    def test_atualizacao_sem_senha_preserva_hash_existente(self, conectar):
+        conectar.return_value, cursor = self._conexao(None)
+        cursor.rowcount = 1
+
+        self.assertTrue(
+            usuario_model.UsuarioModel.atualizar_usuario(
+                7, "Teste", "teste@example.com"
+            )
+        )
+        self.assertNotIn("senha =", cursor.execute.call_args.args[0].lower())
+        self.assertEqual(
+            cursor.execute.call_args.args[1],
+            ("Teste", "teste@example.com", 7),
+        )
+
 
 class AulaAlunoModelTest(unittest.TestCase):
     @patch("models.aula_alunos_model.get_connection")
@@ -109,6 +134,7 @@ class AulaAlunoModelTest(unittest.TestCase):
             "nome": "Pilates",
             "horario_inicio": "09:00",
             "horario_fim": "10:00",
+            "data_aula": date(2026, 9, 30),
             "dia_semana": "quarta-feira",
             "frequencia": "semanal",
             "created_at": datetime(2026, 9, 30),
@@ -121,6 +147,7 @@ class AulaAlunoModelTest(unittest.TestCase):
 
         resultado = aula_alunos_model.AulaAlunosModel.obter_aulas_por_aluno(3)
         self.assertEqual(resultado[0]["nome"], "Pilates")
+        self.assertIn("a.data_aula", cursor.execute.call_args.args[0])
         self.assertIn("WHERE aa.aluno_id = %s", cursor.execute.call_args.args[0])
         self.assertEqual(cursor.execute.call_args.args[1], (3,))
 
@@ -144,6 +171,7 @@ class AulaAlunoRotaTest(unittest.TestCase):
             "nome": "Pilates",
             "horario_inicio": "09:00",
             "horario_fim": "10:00",
+            "data_aula": date(2026, 9, 30),
             "dia_semana": "quarta-feira",
             "frequencia": "semanal",
             "created_at": datetime(2026, 9, 30),
@@ -151,13 +179,14 @@ class AulaAlunoRotaTest(unittest.TestCase):
         resposta = self.client.get("/alunos/3/aulas", headers=self.headers)
         self.assertEqual(resposta.status_code, 200)
         self.assertEqual(resposta.get_json()["dados"][0]["nome"], "Pilates")
+        self.assertEqual(resposta.get_json()["dados"][0]["data_aula"], "2026-09-30")
         buscar.assert_called_once_with(3)
 
 
 class DashboardServiceTest(unittest.TestCase):
     @patch("services.dashboard_service.datetime")
     @patch("services.dashboard_service.get_connection")
-    def test_aulas_do_dia_usam_nome_em_portugues(self, conectar, data_hora):
+    def test_aulas_do_dia_usam_data_exata(self, conectar, data_hora):
         data_hora.now.return_value = datetime(2026, 9, 30, 12, 0)
         cursor = MagicMock()
         cursor.fetchall.return_value = []
@@ -168,10 +197,13 @@ class DashboardServiceTest(unittest.TestCase):
         conectar.return_value = conexao
 
         DashboardService.get_proximas_aulas()
-        self.assertEqual(cursor.execute.call_args.args[1], ("quarta-feira",))
+        self.assertIn("data_aula = %s", cursor.execute.call_args.args[0])
+        self.assertEqual(cursor.execute.call_args.args[1], (date(2026, 9, 30),))
 
+    @patch("services.dashboard_service.datetime")
     @patch("services.dashboard_service.get_connection")
-    def test_semana_normaliza_segunda_como_primeiro_dia(self, conectar):
+    def test_semana_normaliza_segunda_e_restringe_periodo(self, conectar, data_hora):
+        data_hora.now.return_value = datetime(2026, 9, 30, 12, 0)
         cursor = MagicMock()
         cursor.fetchall.return_value = [{"dia": 1, "total": 2}]
         contexto = MagicMock()
@@ -182,8 +214,36 @@ class DashboardServiceTest(unittest.TestCase):
 
         resultado = DashboardService.get_semana_frequencias()
         self.assertIn("+ 6) % 7", cursor.execute.call_args.args[0])
+        self.assertIn("data_presenca >= %s", cursor.execute.call_args.args[0])
+        self.assertEqual(
+            cursor.execute.call_args.args[1],
+            (date(2026, 9, 28), date(2026, 10, 5)),
+        )
         self.assertEqual(resultado[0]["day"], "Seg")
         self.assertEqual(resultado[0]["value"], 100.0)
+
+
+class FrequenciaServiceTest(unittest.TestCase):
+    @patch.object(frequencias_service, "inserir_frequencia")
+    @patch.object(frequencias_service, "verificar_frequencia_existente", return_value=None)
+    def test_criacao_retorna_contrato_completo(self, verificar, inserir):
+        inserir.return_value = {
+            "id": 8,
+            "aula_id": 14,
+            "aluno_id": 3,
+            "presente": True,
+            "data_presenca": date(2026, 10, 1),
+        }
+
+        resultado = frequencias_service.registrar_frequencias_service(
+            14, 3, 1, "2026-10-01"
+        )
+
+        self.assertEqual(resultado["id"], 8)
+        self.assertEqual(resultado["aula_id"], 14)
+        self.assertEqual(resultado["aluno_id"], 3)
+        self.assertTrue(resultado["presente"])
+        self.assertEqual(resultado["data_presenca"], "2026-10-01")
 
 
 if __name__ == "__main__":

@@ -28,7 +28,11 @@ def registrar_frequencias_service(aula_id, aluno_id, presente, data_presenca=Non
     ret = inserir_frequencia(aula_id, aluno_id, presente, data_presenca)
     return {
         "mensagem": "Frequência registrada com sucesso",
-        "id": ret["id"] if ret else None
+        "id": ret["id"] if ret else None,
+        "aula_id": ret["aula_id"] if ret else aula_id,
+        "aluno_id": ret["aluno_id"] if ret else aluno_id,
+        "presente": ret["presente"] if ret else bool(presente),
+        "data_presenca": str(ret["data_presenca"]) if ret else str(data_presenca),
     }
 
 def atualizar_frequencias_service(id, aula_id, aluno_id, presente):

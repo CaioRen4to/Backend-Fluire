@@ -16,7 +16,6 @@ def criar_aluno_controller():
         return jsonify({"erro": "Email obrigatório"}), 400
     if not telefone:
         return jsonify({"erro": "Telefone obrigatório"}), 400
-
     try:
         aluno_id = AlunosModel.criar_aluno(nome, telefone, email, usuario_logado_id)
         return jsonify({"mensagem": "Aluno criado com sucesso", "id": aluno_id}), 201
@@ -50,7 +49,6 @@ def atualizar_aluno_controller(id):
         return jsonify({"erro": "Email obrigatório"}), 400
     if not telefone:
         return jsonify({"erro": "Telefone obrigatório"}), 400
-
     aluno_existente = AlunosModel.buscar_aluno_por_id(id)
     if not aluno_existente:
         return jsonify({"erro": "Aluno não encontrado"}), 404

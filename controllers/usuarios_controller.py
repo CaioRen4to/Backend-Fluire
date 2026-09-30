@@ -99,12 +99,9 @@ def atualizar_usuario_controller(id):
             "erro": "Email obrigatório"
         }), 400
 
-    if not senha:
-        return jsonify({
-            "erro": "Senha obrigatória"
-        }), 400
-
-    senha_hash = bcrypt.hashpw(senha.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+    senha_hash = None
+    if senha:
+        senha_hash = bcrypt.hashpw(senha.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
 
     try:
         sucesso = UsuarioModel.atualizar_usuario(id, nome, email, senha_hash)

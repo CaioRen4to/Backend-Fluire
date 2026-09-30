@@ -1,5 +1,5 @@
 from config.database import get_connection
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 
@@ -31,21 +31,17 @@ class DashboardService:
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                dias = (
-                    "segunda-feira", "terça-feira", "quarta-feira",
-                    "quinta-feira", "sexta-feira", "sábado", "domingo"
-                )
-                agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
-                dia_semana = dias[agora.weekday()]
+                hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
                 cursor.execute(
-                    "SELECT * FROM aulas WHERE dia_semana = %s ORDER BY horario_inicio ASC LIMIT 5",
-                    (dia_semana,)
+                    "SELECT * FROM aulas WHERE data_aula = %s ORDER BY horario_inicio ASC LIMIT 5",
+                    (hoje,)
                 )
                 return [
                     {
                         "title": aula.get("nome", "Aula"),
                         "teacher": f"Professor #{aula.get('usuario_id', '')}",
                         "time": f"{aula.get('horario_inicio', '')} - {aula.get('horario_fim', '')}",
+                        "date": str(aula.get("data_aula", "")),
                         "students": "0 alunos",
                         "status": "ativa",
                     }
@@ -74,14 +70,19 @@ class DashboardService:
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
+                hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+                inicio_semana = hoje - timedelta(days=hoje.weekday())
+                fim_semana = inicio_semana + timedelta(days=7)
                 # Normaliza EXTRACT(DOW) para 1=Segunda ... 7=Domingo.
                 cursor.execute("""
                     SELECT ((EXTRACT(DOW FROM data_presenca)::int + 6) % 7) + 1 as dia,
                            COUNT(*) as total
                     FROM frequencias
                     WHERE presente = TRUE
+                      AND data_presenca >= %s
+                      AND data_presenca < %s
                     GROUP BY EXTRACT(DOW FROM data_presenca)::int
-                """)
+                """, (inicio_semana, fim_semana))
                 contagem = {i: 0 for i in range(1, 8)}
                 for row in cursor.fetchall():
                     contagem[row.get('dia', 0)] = row.get('total', 0)

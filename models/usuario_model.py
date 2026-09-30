@@ -44,14 +44,20 @@ class UsuarioModel:
             connection.close()
 
     @staticmethod
-    def atualizar_usuario(id, nome, email, senha_hash):
+    def atualizar_usuario(id, nome, email, senha_hash=None):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                cursor.execute(
-                    "UPDATE usuarios SET nome = %s, email = %s, senha = %s WHERE id = %s",
-                    (nome, email, senha_hash, id),
-                )
+                if senha_hash:
+                    cursor.execute(
+                        "UPDATE usuarios SET nome = %s, email = %s, senha = %s WHERE id = %s",
+                        (nome, email, senha_hash, id),
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE usuarios SET nome = %s, email = %s WHERE id = %s",
+                        (nome, email, id),
+                    )
                 connection.commit()
                 return cursor.rowcount > 0
         finally:
