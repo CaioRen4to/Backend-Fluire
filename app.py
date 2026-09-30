@@ -4,18 +4,22 @@ from dotenv import load_dotenv
 from flask_mail import Mail
 from extensions.jwt_config import init_jwt
 from config.settings import Config
+from config.json_provider import FluireJSONProvider
 from routes.aulas_routes import *
 from routes.financeiro_routes import financeiros_bp
 from routes.alunos_routes import *
-from routes.aula_alunos_routes import aula_alunos_bp
 from routes.frequencias_routes import frequencias_bp
 from routes.usuarios_routes import usuarios_bp
 from routes.dashboard_routes import dashboard_bp
+from routes.aula_alunos_routes import aula_alunos_bp
 import os
 
 
 load_dotenv()
 app = Flask(__name__)
+app.url_map.strict_slashes = False
+app.json = FluireJSONProvider(app)
+Pmail = Mail(app)
 CORS(app)
 
 # configurações do JWT
@@ -32,8 +36,6 @@ app.config['MAIL_USERNAME'] = os.getenv('MAIL_USERNAME')
 app.config['MAIL_PASSWORD'] = os.getenv('MAIL_PASSWORD')
 app.config['MAIL_DEFAULT_SENDER'] = os.getenv('MAIL_USERNAME')
 
-# inicializa flask-mail 
-mail = Mail(app)
 
 
 app.register_blueprint(alunos_bp)
@@ -43,6 +45,7 @@ app.register_blueprint(aula_alunos_bp)
 app.register_blueprint(usuarios_bp)
 app.register_blueprint(frequencias_bp)
 app.register_blueprint(dashboard_bp)
+app.register_blueprint(aula_alunos_bp)
 
 
 if __name__ == '__main__':

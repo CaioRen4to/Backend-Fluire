@@ -1,4 +1,5 @@
 from flask import request, jsonify
+from flask_jwt_extended import jwt_required
 from services.frequencias_service import *
 
 
@@ -23,17 +24,19 @@ def buscar_frequencias_aula_controller(aula_id):
         return jsonify({
             "erro": str(e)
         }), 400
-        
+
 def validar_presente(presente):
     if presente not in [0, 1]:
         raise Exception("Valor de 'presente' deve ser 0 (ausente) ou 1 (presente).")
-        
+
+@jwt_required()
 def registrar_frequencias_controller():
     dados = request.json
 
     aula_id = dados.get("aula_id")
     aluno_id = dados.get("aluno_id")
     presente = dados.get("presente")
+    data_presenca = dados.get("data_presenca")
 
     if not aula_id:
         return jsonify({
@@ -53,14 +56,15 @@ def registrar_frequencias_controller():
     validar_presente(presente)
 
     try:
-        resultado = registrar_frequencias_service(aula_id, aluno_id, presente)
+        resultado = registrar_frequencias_service(aula_id, aluno_id, presente, data_presenca)
         return jsonify(resultado), 201
     except Exception as e:
         return jsonify({
             "erro": str(e)
         }), 400
-    
-       
+
+
+@jwt_required()
 def atualizar_frequencias_controller(id):
     dados = request.json
 
@@ -76,8 +80,9 @@ def atualizar_frequencias_controller(id):
         return jsonify({
             "erro": str(e)
         }), 400
-    
-    
+
+
+@jwt_required()
 def deletar_frequencias_controller(id):
     try:
         resultado = deletar_frequencias_service(id)

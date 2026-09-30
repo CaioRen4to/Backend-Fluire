@@ -20,6 +20,7 @@ class AulasModel:
         except Exception as e:
             connection.rollback()
             raise e
+
         finally:
             connection.close()
 
@@ -50,9 +51,9 @@ class AulasModel:
         finally:
             connection.close()
 
-    @staticmethod
     def buscar_aula_por_id(id):
         connection = get_connection()
+
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -102,9 +103,12 @@ class AulasModel:
             with connection.cursor() as cursor:
                 cursor.execute("DELETE FROM aulas WHERE id = %s", (id,))
                 connection.commit()
+
                 return cursor.rowcount
+
         except Exception as e:
             connection.rollback()
             raise e
+
         finally:
             connection.close()

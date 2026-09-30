@@ -4,7 +4,8 @@ from controllers.usuarios_controller import *
 usuarios_bp = Blueprint ("usuarios_bd", __name__)
 
 # Validado 
-@usuarios_bp.route("/usuarios", methods=["POST"])
+@usuarios_bp.route("/usuarios", methods=["POST"], strict_slashes=False)
+@usuarios_bp.route("/usuarios/", methods=["POST"], strict_slashes=False)
 def criar_usuario():
     return criar_usuario_controller()
 

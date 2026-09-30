@@ -73,7 +73,7 @@ def deletar_aluno_controller(id):
         return jsonify({"erro": "Aluno não encontrado"}), 404
 
     try:
-        sucesso = AlunosModel.deletar_aluno(id, usuario_logado_id)
+        sucesso = AlunosModel.deletar_aluno(id)
         if sucesso:
             return jsonify({"mensagem": "Aluno deletado com sucesso"}), 200
         return jsonify({"erro": "Aluno não encontrado"}), 404

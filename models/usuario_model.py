@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 class UsuarioModel:
 
+    @staticmethod
     def criar_usuario(nome, email, senha_hash):
         connection = get_connection()
         try:
@@ -25,8 +26,8 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email, senha FROM usuarios WHERE nome LIKE %s",
-                    (f"%{nome}%",)
+                    "SELECT id, nome, email, senha FROM usuarios WHERE nome = %s",
+                    (nome,),
                 )
                 return cursor.fetchone()
         finally:
@@ -48,7 +49,7 @@ class UsuarioModel:
             with connection.cursor() as cursor:
                 cursor.execute(
                     "UPDATE usuarios SET nome = %s, email = %s, senha = %s WHERE id = %s",
-                    (nome, email, senha_hash, id)
+                    (nome, email, senha_hash, id),
                 )
                 connection.commit()
                 return cursor.rowcount > 0
@@ -72,7 +73,7 @@ class UsuarioModel:
             with connection.cursor() as cursor:
                 cursor.execute(
                     "SELECT id, nome, email, senha FROM usuarios WHERE email = %s",
-                    (email,)
+                    (email,),
                 )
                 usuario = cursor.fetchone()
                 if not usuario:
@@ -82,7 +83,7 @@ class UsuarioModel:
             connection.close()
 
     @staticmethod
-    def login_usuario(email, senha):
+    def buscar_todos_usuarios():
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
@@ -108,12 +109,13 @@ class UsuarioModel:
     @staticmethod
     def salvar_codigo_recuperacao(email, codigo):
         connection = get_connection()
+
         try:
+            expiracao = datetime.now() + timedelta(minutes=15)
             with connection.cursor() as cursor:
-                expiracao = datetime.now() + timedelta(minutes=15)
                 cursor.execute(
                     "UPDATE usuarios SET codigo_recuperacao = %s, codigo_expiracao = %s WHERE email = %s",
-                    (codigo, expiracao, email)
+                    (codigo, expiracao, email),
                 )
                 connection.commit()
                 return cursor.rowcount > 0
@@ -123,11 +125,12 @@ class UsuarioModel:
     @staticmethod
     def validar_codigo_recuperacao(email, codigo):
         connection = get_connection()
+
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email, codigo_recuperacao, codigo_expiracao FROM usuarios WHERE email = %s",
-                    (email,)
+                    "SELECT id FROM usuarios WHERE email = %s AND codigo_recuperacao = %s AND codigo_expiracao > NOW()",
+                    (email, codigo),
                 )
                 usuario = cursor.fetchone()
                 if not usuario:
@@ -148,13 +151,14 @@ class UsuarioModel:
             connection.close()
 
     @staticmethod
-    def alterar_senha(usuario_id, nova_senha_hash):
+    def alterar_senha(id, senha_hash):
         connection = get_connection()
+
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE usuarios SET senha = %s, codigo_recuperacao = NULL, codigo_expiracao = NULL WHERE id = %s",
-                    (nova_senha_hash, usuario_id)
+                    "UPDATE usuarios SET senha = %s WHERE id = %s",
+                    (senha_hash, id),
                 )
                 connection.commit()
                 return cursor.rowcount > 0

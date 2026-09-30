@@ -25,6 +25,8 @@ class AulaAlunosModel:
                 return relacionamento_id
 
         except Exception as e:
+            if "duplicate" in str(e).lower() or "unique" in str(e).lower():
+                raise Exception("Aluno já está nessa aula")
             connection.rollback()
             if "duplicate key value" in str(e):
                 raise Exception("Aluno já está associado a esta aula")
@@ -33,7 +35,7 @@ class AulaAlunosModel:
             connection.close()
 
     @staticmethod
-    def remover_aluno_da_aula(aula_id, aluno_id):
+    def obter_alunos_por_aula(aula_id):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
@@ -44,13 +46,12 @@ class AulaAlunosModel:
                 connection.commit()
                 return cursor.rowcount
         except Exception as e:
-            connection.rollback()
             raise e
         finally:
             connection.close()
 
     @staticmethod
-    def listar_aula_alunos():
+    def obter_aulas_por_aluno(aluno_id):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
@@ -67,7 +68,7 @@ class AulaAlunosModel:
             connection.close()
 
     @staticmethod
-    def buscar_aula_aluno_por_id(id):
+    def remover_aluno_da_aula(aula_id, aluno_id):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
@@ -84,7 +85,7 @@ class AulaAlunosModel:
             connection.close()
 
     @staticmethod
-    def obter_alunos_por_aula(aula_id):
+    def listar_aula_alunos():
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
@@ -104,7 +105,7 @@ class AulaAlunosModel:
             connection.close()
 
     @staticmethod
-    def obter_aulas_por_aluno(aluno_id):
+    def buscar_aula_aluno_por_id(id):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
