@@ -439,7 +439,6 @@ class FinanceiroModel:
         finally:
             connection.close()
 
-@staticmethod
 def resumo_financeiro(inicio):
     connection = get_connection()
     try:

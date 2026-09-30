@@ -35,7 +35,7 @@ class AulaAlunosModel:
             connection.close()
 
     @staticmethod
-    def obter_alunos_por_aula(aula_id):
+    def remover_aluno_da_aula(aula_id, aluno_id):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
@@ -68,24 +68,7 @@ class AulaAlunosModel:
             connection.close()
 
     @staticmethod
-    def remover_aluno_da_aula(aula_id, aluno_id):
-        connection = get_connection()
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute("""
-                    SELECT aa.id, aa.aula_id, aa.aluno_id,
-                           a.nome as aula_nome, al.nome as aluno_nome, aa.created_at
-                    FROM aula_alunos aa
-                    INNER JOIN aulas a ON aa.aula_id = a.id
-                    INNER JOIN alunos al ON aa.aluno_id = al.id
-                    WHERE aa.id = %s
-                """, (id,))
-                return cursor.fetchone()
-        finally:
-            connection.close()
-
-    @staticmethod
-    def listar_aula_alunos():
+    def obter_alunos_por_aula(aula_id):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
@@ -105,22 +88,35 @@ class AulaAlunosModel:
             connection.close()
 
     @staticmethod
+    def listar_aula_alunos():
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    SELECT aa.id, aa.aula_id, aa.aluno_id,
+                           a.nome as aula_nome, al.nome as aluno_nome, aa.created_at
+                    FROM aula_alunos aa
+                    INNER JOIN aulas a ON aa.aula_id = a.id
+                    INNER JOIN alunos al ON aa.aluno_id = al.id
+                    ORDER BY a.nome, al.nome
+                """)
+                return cursor.fetchall()
+        finally:
+            connection.close()
+
+    @staticmethod
     def buscar_aula_aluno_por_id(id):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT id FROM alunos WHERE id = %s", (aluno_id,))
-                if not cursor.fetchone():
-                    raise Exception("Aluno não encontrado")
-
                 cursor.execute("""
-                    SELECT aa.id, aa.aula_id, a.nome, a.horario_inicio, a.horario_fim,
-                           a.dia_semana, a.frequencia, aa.created_at
+                    SELECT aa.id, aa.aula_id, aa.aluno_id,
+                           a.nome as aula_nome, al.nome as aluno_nome, aa.created_at
                     FROM aula_alunos aa
                     INNER JOIN aulas a ON aa.aula_id = a.id
-                    WHERE aa.aluno_id = %s
-                    ORDER BY a.nome
-                """, (aluno_id,))
-                return cursor.fetchall()
+                    INNER JOIN alunos al ON aa.aluno_id = al.id
+                    WHERE aa.id = %s
+                """, (id,))
+                return cursor.fetchone()
         finally:
             connection.close()

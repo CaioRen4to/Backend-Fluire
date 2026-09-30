@@ -13,7 +13,7 @@ def buscar_todas_frequencias():
         connection.close()
 
 
-def buscar_frequencias_por_aula_model(aula_id):
+def buscar_frequencias_por_aula(aula_id):
     connection = get_connection()
     try:
         with connection.cursor() as cursor:
@@ -23,7 +23,7 @@ def buscar_frequencias_por_aula_model(aula_id):
         connection.close()
 
 
-def buscar_frequencias_por_id_model(id):
+def buscar_frequencias_por_id(id):
     connection = get_connection()
     try:
         with connection.cursor() as cursor:
@@ -33,7 +33,7 @@ def buscar_frequencias_por_id_model(id):
         connection.close()
 
 
-def verificar_frequencias_existente(aula_id, aluno_id):
+def verificar_frequencia_existente(aula_id, aluno_id):
     connection = get_connection()
     try:
         with connection.cursor() as cursor:
@@ -46,21 +46,22 @@ def verificar_frequencias_existente(aula_id, aluno_id):
         connection.close()
 
 
-def inserir_frequencias_model(aula_id, aluno_id, presente):
+def inserir_frequencia(aula_id, aluno_id, presente, data_presenca=None):
     from datetime import date
     connection = get_connection()
     try:
         with connection.cursor() as cursor:
             cursor.execute(
-                "INSERT INTO frequencias (aula_id, aluno_id, presente, data_presenca) VALUES (%s, %s, %s, %s)",
-                (aula_id, aluno_id, bool(presente), date.today())
+                "INSERT INTO frequencias (aula_id, aluno_id, presente, data_presenca) VALUES (%s, %s, %s, %s) RETURNING id",
+                (aula_id, aluno_id, bool(presente), data_presenca or date.today())
             )
             connection.commit()
+            return cursor.fetchone()
     finally:
         connection.close()
 
 
-def atualizar_frequencias(id, presente):
+def atualizar_frequencia(id, presente):
     connection = get_connection()
     try:
         with connection.cursor() as cursor:
@@ -73,7 +74,7 @@ def atualizar_frequencias(id, presente):
         connection.close()
 
 
-def deletar_frequencias_model(id):
+def deletar_frequencia(id):
     connection = get_connection()
     try:
         with connection.cursor() as cursor:

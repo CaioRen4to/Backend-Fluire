@@ -43,6 +43,7 @@ class UsuarioModel:
         finally:
             connection.close()
 
+    @staticmethod
     def atualizar_usuario(id, nome, email, senha_hash):
         connection = get_connection()
         try:
@@ -56,6 +57,7 @@ class UsuarioModel:
         finally:
             connection.close()
 
+    @staticmethod
     def deletar_usuario(id):
         connection = get_connection()
         try:
@@ -83,7 +85,7 @@ class UsuarioModel:
             connection.close()
 
     @staticmethod
-    def buscar_todos_usuarios():
+    def login_usuario(email, senha):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:

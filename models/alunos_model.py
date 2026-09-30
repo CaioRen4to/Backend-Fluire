@@ -13,6 +13,7 @@ class AlunosModel:
         finally:
             connection.close()
 
+    @staticmethod
     def buscar_aluno_por_id(id):
         connection = get_connection()
         try:
@@ -65,6 +66,7 @@ class AlunosModel:
         finally:
             connection.close()
 
+    @staticmethod
     def buscar_alunos_por_nome(nome):
         connection = get_connection()
         try:

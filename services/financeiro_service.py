@@ -156,6 +156,7 @@ class FinanceiroService:
             aluno_id, meio, valor_total, itens, observacao, usuario_id
         )
     
+    @staticmethod
     def _data_iso(valor, campo):
         if not isinstance(valor, str) or not re.fullmatch(
             r"\d{4}-\d{2}-\d{2}", valor
@@ -168,6 +169,7 @@ class FinanceiroService:
             raise ErroFinanceiro(f"{campo} contém uma data inválida")
 
 
+    @staticmethod
     def criar_lancamento_service(dados, usuario_id):
         if not isinstance(dados, dict):
             raise ErroFinanceiro("Envie um JSON válido")
@@ -190,6 +192,7 @@ class FinanceiroService:
         )
 
 
+    @staticmethod
     def listar_lancamentos_service(inicio_texto, fim_texto, tipo):
         inicio = FinanceiroService._data_iso(inicio_texto, "inicio")
         fim = FinanceiroService._data_iso(fim_texto, "fim")
@@ -203,6 +206,7 @@ class FinanceiroService:
         return FinanceiroModel.listar_lancamentos(inicio, fim, tipo)
 
 
+    @staticmethod
     def realizar_lancamento_service(lancamento_id, dados):
         if dados is not None and not isinstance(dados, dict):
             raise ErroFinanceiro("Envie um JSON válido")
@@ -230,6 +234,7 @@ class FinanceiroService:
             lancamento_id, realizado_em
         )
 
+    @staticmethod
     def resumo_financeiro_service(inicio_texto):
         if inicio_texto is None:
             inicio_texto = datetime.now(

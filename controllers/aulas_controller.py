@@ -17,7 +17,6 @@ def campos_data_aula(dados):
     return valor, dias[data.weekday()]
 
 @jwt_required()
-
 def criar_aula_controller():
     dados = request.json
 
