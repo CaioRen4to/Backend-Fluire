@@ -63,7 +63,8 @@ class DashboardService:
         finally:
             connection.close()
 
-    @staticmethod\r\n    def get_semana_frequencias():
+    @staticmethod
+    def get_semana_frequencias():
         dias = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
         connection = get_connection()
         try:
