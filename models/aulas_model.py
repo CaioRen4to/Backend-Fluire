@@ -31,7 +31,7 @@ class AulasModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, usuario_id, horario_inicio, horario_fim, frequencia, dia_semana, created_by, updated_by, created_at, updated_at FROM aulas"
+                    "SELECT id, nome, usuario_id, horario_inicio, horario_fim, frequencia, data_aula, dia_semana, created_by, updated_by, created_at, updated_at FROM aulas"
                 )
                 return [
                     {
@@ -41,6 +41,7 @@ class AulasModel:
                         "horario_inicio": str(aula["horario_inicio"]),
                         "horario_fim": str(aula["horario_fim"]),
                         "frequencia": aula["frequencia"],
+                        "data_aula": str(aula["data_aula"]) if aula.get("data_aula") else None,
                         "dia_semana": aula["dia_semana"],
                         "created_by": aula.get("created_by"),
                         "updated_by": aula.get("updated_by"),
@@ -59,7 +60,7 @@ class AulasModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, usuario_id, horario_inicio, horario_fim, frequencia, dia_semana, created_by, updated_by, created_at, updated_at FROM aulas WHERE id = %s",
+                    "SELECT id, nome, usuario_id, horario_inicio, horario_fim, frequencia, data_aula, dia_semana, created_by, updated_by, created_at, updated_at FROM aulas WHERE id = %s",
                     (id,)
                 )
                 aula = cursor.fetchone()
@@ -72,6 +73,7 @@ class AulasModel:
                     "horario_inicio": str(aula["horario_inicio"]),
                     "horario_fim": str(aula["horario_fim"]),
                     "frequencia": aula["frequencia"],
+                    "data_aula": str(aula["data_aula"]) if aula.get("data_aula") else None,
                     "dia_semana": aula["dia_semana"],
                     "created_by": aula.get("created_by"),
                     "updated_by": aula.get("updated_by"),
