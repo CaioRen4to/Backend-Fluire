@@ -1,5 +1,6 @@
 from config.database import get_connection
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 
 class DashboardService:
@@ -30,8 +31,12 @@ class DashboardService:
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                # dia_semana é VARCHAR no banco — converte para string
-                dia_semana = str(datetime.now().isoweekday())
+                dias = (
+                    "segunda-feira", "terça-feira", "quarta-feira",
+                    "quinta-feira", "sexta-feira", "sábado", "domingo"
+                )
+                agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
+                dia_semana = dias[agora.weekday()]
                 cursor.execute(
                     "SELECT * FROM aulas WHERE dia_semana = %s ORDER BY horario_inicio ASC LIMIT 5",
                     (dia_semana,)
@@ -69,9 +74,10 @@ class DashboardService:
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                # EXTRACT(DOW) retorna 0=Dom..6=Sáb; +1 equivale ao DAYOFWEEK do MySQL (1=Dom..7=Sáb)
+                # Normaliza EXTRACT(DOW) para 1=Segunda ... 7=Domingo.
                 cursor.execute("""
-                    SELECT (EXTRACT(DOW FROM data_presenca)::int + 1) as dia, COUNT(*) as total
+                    SELECT ((EXTRACT(DOW FROM data_presenca)::int + 6) % 7) + 1 as dia,
+                           COUNT(*) as total
                     FROM frequencias
                     WHERE presente = TRUE
                     GROUP BY EXTRACT(DOW FROM data_presenca)::int

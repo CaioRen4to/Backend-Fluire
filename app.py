@@ -37,6 +37,17 @@ app.config['MAIL_DEFAULT_SENDER'] = os.getenv('MAIL_USERNAME')
 
 Pmail = Mail(app)
 
+
+@app.get("/")
+def index():
+    return {"service": "backend-fluire", "status": "ok"}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
 app.register_blueprint(alunos_bp)
 app.register_blueprint(aulas_bp)
 app.register_blueprint(aula_alunos_bp)

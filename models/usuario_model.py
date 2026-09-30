@@ -26,7 +26,7 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email, senha FROM usuarios WHERE nome = %s",
+                    "SELECT id, nome, email FROM usuarios WHERE nome = %s",
                     (nome,),
                 )
                 return cursor.fetchone()
@@ -38,7 +38,7 @@ class UsuarioModel:
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT id, nome, email, senha FROM usuarios")
+                cursor.execute("SELECT id, nome, email FROM usuarios")
                 return cursor.fetchall()
         finally:
             connection.close()
@@ -74,7 +74,7 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email, senha FROM usuarios WHERE email = %s",
+                    "SELECT id, nome, email FROM usuarios WHERE email = %s",
                     (email,),
                 )
                 usuario = cursor.fetchone()
@@ -131,21 +131,11 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id FROM usuarios WHERE email = %s AND codigo_recuperacao = %s AND codigo_expiracao > NOW()",
+                    "SELECT id, nome, email FROM usuarios WHERE email = %s AND codigo_recuperacao = %s AND codigo_expiracao > NOW()",
                     (email, codigo),
                 )
                 usuario = cursor.fetchone()
                 if not usuario:
-                    return None
-
-                codigo_salvo = usuario.get("codigo_recuperacao")
-                expiracao = usuario.get("codigo_expiracao")
-
-                if not codigo_salvo or not expiracao:
-                    return None
-                if codigo_salvo != codigo:
-                    return None
-                if datetime.now() > expiracao:
                     return None
 
                 return {"id": usuario["id"], "nome": usuario["nome"], "email": usuario["email"]}
@@ -159,7 +149,7 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE usuarios SET senha = %s WHERE id = %s",
+                    "UPDATE usuarios SET senha = %s, codigo_recuperacao = NULL, codigo_expiracao = NULL WHERE id = %s",
                     (senha_hash, id),
                 )
                 connection.commit()

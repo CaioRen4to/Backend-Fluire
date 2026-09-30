@@ -1,10 +1,14 @@
 from flask import request, jsonify, current_app
-from flask_jwt_extended import create_access_token
+from flask_jwt_extended import create_access_token, get_jwt_identity
 from models.usuario_model import UsuarioModel
 import bcrypt
-from flask_mail import Message, Mail
-import random
-from config.database import get_connection
+from flask_mail import Message
+import secrets
+
+
+def usuario_logado_pode_alterar(usuario_id):
+    identidade = get_jwt_identity()
+    return str(identidade).isdigit() and int(identidade) == usuario_id
 
 # Validado no postman
 def criar_usuario_controller():
@@ -76,6 +80,9 @@ def buscar_todos_usuarios_controller():
 
 # Validado no postman
 def atualizar_usuario_controller(id):
+    if not usuario_logado_pode_alterar(id):
+        return jsonify({"erro": "Você não pode alterar outro usuário"}), 403
+
     dados = request.json
 
     nome = dados.get("nome")
@@ -116,6 +123,9 @@ def atualizar_usuario_controller(id):
 
 # Validado no postman
 def deletar_usuario_controller(id):
+    if not usuario_logado_pode_alterar(id):
+        return jsonify({"erro": "Você não pode excluir outro usuário"}), 403
+
     try:
         sucesso = UsuarioModel.deletar_usuario(id)
         if sucesso:
@@ -178,54 +188,39 @@ def login_usuario_controller():
 def recuperar_senha_controller():
     try:
         dados = request.json
-        print("1 - JSON recebido")
         email = dados.get("email")
-        print("2 - Email:", email)
-        
-        
+
         if not email:
             return jsonify({
                 "erro": "Email é obrigatório"
             }), 400
 
         usuario = UsuarioModel.buscar_usuario_email(email)
-        print("3 - Usuario:", usuario)
-        
+
         if not usuario:
             return jsonify({
-                "erro": "Email não encontrado"
-            }), 404
+                "mensagem": "Se o email estiver cadastrado, o código será enviado"
+            }), 200
 
-        # Gerar codigo de recuperação
-        codigo_recuperacao = str(random.randint(100000, 999999))
-        print("4 - Codigo de recuperação:", codigo_recuperacao)
+        codigo_recuperacao = str(secrets.randbelow(900000) + 100000)
         
         # Salvar codigo no banco de dados
         UsuarioModel.salvar_codigo_recuperacao(email, codigo_recuperacao)
         
         # Enviar email com codigo de recuperação
-        msg = Message("Código de Recuperação de Senha", sender="ademirjose12340@gmail.com", recipients=[email])
-
-        print("6 - Mensagem criada")
+        msg = Message("Código de Recuperação de Senha", recipients=[email])
            
         msg.body = f"Olá {usuario['nome']},\n\nSeu código de recuperação de senha é: {codigo_recuperacao}\n\nEste código expira em 15 minutos.\n\nSe você não solicitou a recuperação de senha, ignore este email."
         
         current_app.extensions['mail'].send(msg)
-        print("8 - Email enviado")
         
         return jsonify({
             "mensagem": "Código de recuperação enviado para o email"
         }), 200
         
-    except Exception as e:
-        import traceback
-
-        traceback.print_exc()
-
-        return jsonify({
-            "erro": str(e),
-            "tipo": type(e).__name__
-        }), 500
+    except Exception:
+        current_app.logger.exception("Erro ao recuperar senha")
+        return jsonify({"erro": "Não foi possível enviar o código"}), 500
 
 def validar_codigo_alterar_senha_controller():
     try:
@@ -258,10 +253,6 @@ def validar_codigo_alterar_senha_controller():
                 "erro": "Erro ao alterar senha"
             }), 500
 
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({
-            "erro": str(e),
-            "tipo": type(e).__name__
-        }), 500 
+    except Exception:
+        current_app.logger.exception("Erro ao alterar senha")
+        return jsonify({"erro": "Não foi possível alterar a senha"}), 500

@@ -1,5 +1,6 @@
 from flask import Blueprint
 from controllers.usuarios_controller import *
+from flask_jwt_extended import jwt_required
 
 usuarios_bp = Blueprint ("usuarios_bd", __name__)
 
@@ -11,21 +12,25 @@ def criar_usuario():
 
 # Validado 
 @usuarios_bp.route("/usuarios/<string:nome>", methods=["GET"])
+@jwt_required()
 def buscar_usuario_nome(nome):
     return buscar_usuario_nome_controller(nome)
 
 # Validado 
 @usuarios_bp.route("/usuarios", methods=["GET"])
+@jwt_required()
 def buscar_todos_usuarios():
     return buscar_todos_usuarios_controller()
 
 # Validado 
 @usuarios_bp.route("/usuarios/<int:id>", methods=["PUT"])
+@jwt_required()
 def atualizar_usuario(id):
     return atualizar_usuario_controller(id)
 
 # Validado
 @usuarios_bp.route("/usuarios/<int:id>", methods=["DELETE"])
+@jwt_required()
 def deletar_usuario(id):
     return deletar_usuario_controller(id)
 
