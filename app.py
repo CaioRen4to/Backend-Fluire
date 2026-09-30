@@ -5,6 +5,7 @@ from flask_mail import Mail
 from extensions.jwt_config import init_jwt
 from config.settings import Config
 from routes.aulas_routes import *
+from routes.financeiro_routes import financeiros_bp
 from routes.alunos_routes import *
 from routes.aula_alunos_routes import aula_alunos_bp
 from routes.frequencias_routes import frequencias_bp
@@ -37,6 +38,7 @@ mail = Mail(app)
 
 app.register_blueprint(alunos_bp)
 app.register_blueprint(aulas_bp)
+app.register_blueprint(financeiros_bp)
 app.register_blueprint(aula_alunos_bp)
 app.register_blueprint(usuarios_bp)
 app.register_blueprint(frequencias_bp)
