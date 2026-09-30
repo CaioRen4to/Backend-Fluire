@@ -3,16 +3,17 @@ from config.database import get_connection
 
 class AulasModel:
 
-    def criar_aula(nome, usuario_id, horario_inicio, horario_fim, frequencia, dia_semana, usuario_logado_id=None):
+    @staticmethod
+    def criar_aula(nome, usuario_id, horario_inicio, horario_fim, frequencia, data_aula, dia_semana, usuario_logado_id=None):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    INSERT INTO aulas (nome, usuario_id, horario_inicio, horario_fim, frequencia, dia_semana, created_by)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
+                    INSERT INTO aulas (nome, usuario_id, horario_inicio, horario_fim, frequencia, data_aula, dia_semana, created_by)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
                     """,
-                    (nome, usuario_id, horario_inicio, horario_fim, frequencia, dia_semana, usuario_logado_id)
+                    (nome, usuario_id, horario_inicio, horario_fim, frequencia, data_aula, dia_semana, usuario_logado_id)
                 )
                 aula_id = cursor.fetchone()["id"]
                 connection.commit()
@@ -51,6 +52,7 @@ class AulasModel:
         finally:
             connection.close()
 
+    @staticmethod
     def buscar_aula_por_id(id):
         connection = get_connection()
 
@@ -79,13 +81,14 @@ class AulasModel:
         finally:
             connection.close()
 
-    def atualizar_aula(id, nome, usuario_id, horario_inicio, horario_fim, frequencia, dia_semana, usuario_logado_id=None):
+    @staticmethod
+    def atualizar_aula(id, nome, usuario_id, horario_inicio, horario_fim, frequencia, data_aula, dia_semana, usuario_logado_id=None):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE aulas SET nome = %s, usuario_id = %s, horario_inicio = %s, horario_fim = %s, frequencia = %s, dia_semana = %s, updated_by = %s WHERE id = %s",
-                    (nome, usuario_id, horario_inicio, horario_fim, frequencia, dia_semana, usuario_logado_id, id)
+                    "UPDATE aulas SET nome = %s, usuario_id = %s, horario_inicio = %s, horario_fim = %s, frequencia = %s, data_aula = %s, dia_semana = %s, updated_by = %s WHERE id = %s",
+                    (nome, usuario_id, horario_inicio, horario_fim, frequencia, data_aula, dia_semana, usuario_logado_id, id)
                 )
                 if cursor.rowcount == 0:
                     raise Exception("Aula não encontrada")
@@ -97,6 +100,7 @@ class AulasModel:
         finally:
             connection.close()
 
+    @staticmethod
     def deletar_aula(id):
         connection = get_connection()
         try:

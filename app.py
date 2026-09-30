@@ -19,7 +19,6 @@ load_dotenv()
 app = Flask(__name__)
 app.url_map.strict_slashes = False
 app.json = FluireJSONProvider(app)
-Pmail = Mail(app)
 CORS(app)
 
 # configurações do JWT
@@ -36,16 +35,16 @@ app.config['MAIL_USERNAME'] = os.getenv('MAIL_USERNAME')
 app.config['MAIL_PASSWORD'] = os.getenv('MAIL_PASSWORD')
 app.config['MAIL_DEFAULT_SENDER'] = os.getenv('MAIL_USERNAME')
 
-
+Pmail = Mail(app)
 
 app.register_blueprint(alunos_bp)
 app.register_blueprint(aulas_bp)
-app.register_blueprint(financeiros_bp)
 app.register_blueprint(aula_alunos_bp)
 app.register_blueprint(usuarios_bp)
 app.register_blueprint(frequencias_bp)
+app.register_blueprint(financeiros_bp)
 app.register_blueprint(dashboard_bp)
-app.register_blueprint(aula_alunos_bp)
+
 
 
 if __name__ == '__main__':
