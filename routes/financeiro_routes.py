@@ -1,6 +1,7 @@
 from flask import Blueprint
 from flask_jwt_extended import jwt_required
 from controllers.financeiro_controller import *
+from extensions.n8n_auth import n8n_api_key_required
 
 financeiros_bp = Blueprint("financeiros", __name__)
 
@@ -50,3 +51,8 @@ def realizar_lancamento(lancamento_id):
 @jwt_required()
 def resumo_financeiro():
     return resumo_financeiro_controller()
+
+@financeiros_bp.route("/automacoes/mensalidades/cobrancas", methods=["GET"])
+@n8n_api_key_required
+def listar_cobrancas_automacao():
+    return listar_cobrancas_automacao_controller()
