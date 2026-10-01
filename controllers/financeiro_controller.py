@@ -175,3 +175,28 @@ def resumo_financeiro_controller():
         return jsonify({
             "erro": "Não foi possível gerar o resumo financeiro"
         }), 500
+        
+def listar_cobrancas_automacao_controller():
+    try:
+        resultado = (
+            FinanceiroService
+            .listar_cobrancas_automacao_service(
+                request.args.get("data")
+            )
+        )
+
+        return jsonify(resultado), 200
+
+    except ErroFinanceiro as erro:
+        return jsonify({
+            "erro": str(erro)
+        }), erro.status
+
+    except Exception:
+        current_app.logger.exception(
+            "Erro ao consultar cobranças para o n8n"
+        )
+
+        return jsonify({
+            "erro": "Não foi possível consultar as cobranças"
+        }), 500
