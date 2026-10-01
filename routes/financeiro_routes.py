@@ -56,3 +56,16 @@ def resumo_financeiro():
 @n8n_api_key_required
 def listar_cobrancas_automacao():
     return listar_cobrancas_automacao_controller()
+
+from controllers.cobranca_envio_controller import reservar_cobranca_controller, registrar_aceite_cobranca_controller
+
+@financeiros_bp.route('/automacoes/mensalidades/cobrancas/reservas', methods=['POST'])
+@n8n_api_key_required
+def reservar_cobranca():
+    return reservar_cobranca_controller()
+
+@financeiros_bp.route('/automacoes/mensalidades/cobrancas/envios/<uuid:reserva_id>/aceite', methods=['PATCH'])
+@n8n_api_key_required
+def registrar_aceite_cobranca(reserva_id):
+    return registrar_aceite_cobranca_controller(reserva_id)
+
