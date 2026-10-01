@@ -304,17 +304,9 @@ class FinanceiroService:
                 "data"
             )
 
-        vencimento_previo = data_referencia + timedelta(days=3)
-
-        vencimento_hoje = data_referencia
-
-        vencimento_atrasado = data_referencia - timedelta(days=3)
-
-        cobrancas = FinanceiroModel.listar_cobrancas_automacao(
-            vencimento_previo,
-            vencimento_hoje,
-            vencimento_atrasado
-        )
+        # Uma cobrança somente no primeiro dia após o vencimento.
+        vencimento_atrasado = data_referencia - timedelta(days=1)
+        cobrancas = FinanceiroModel.listar_cobrancas_automacao(vencimento_atrasado)
 
         resultado = []
 
