@@ -440,11 +440,7 @@ class FinanceiroModel:
             connection.close()
             
     @staticmethod
-    def listar_cobrancas_automacao(
-            vencimento_previo,
-            vencimento_hoje,
-            vencimento_atrasado
-        ):
+    def listar_cobrancas_automacao(vencimento_atrasado):
             connection = get_connection()
     
             try:
@@ -492,7 +488,7 @@ class FinanceiroModel:
     
                             WHERE m.situacao = 'ativa'
     
-                            AND m.vencimento IN (%s, %s, %s)
+                            AND m.vencimento = %s
     
                             AND NULLIF(
                                 BTRIM(a.telefone),
@@ -518,16 +514,7 @@ class FinanceiroModel:
                                 0
                             ) AS saldo,
     
-                            CASE
-                                WHEN vencimento = %s
-                                    THEN 'pre_vencimento'
-    
-                                WHEN vencimento = %s
-                                    THEN 'vencimento'
-    
-                                WHEN vencimento = %s
-                                    THEN 'atraso'
-                            END AS tipo_aviso
+                            'atraso' AS tipo_aviso
     
                         FROM resumo
     
@@ -537,15 +524,7 @@ class FinanceiroModel:
                             vencimento,
                             aluno_nome,
                             mensalidade_id
-                    """, (
-                        vencimento_previo,
-                        vencimento_hoje,
-                        vencimento_atrasado,
-    
-                        vencimento_previo,
-                        vencimento_hoje,
-                        vencimento_atrasado,
-                    ))
+                    """, (vencimento_atrasado,))
     
                     return cursor.fetchall()
     
