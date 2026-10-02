@@ -1,6 +1,11 @@
 from flask import Blueprint
 from flask_jwt_extended import jwt_required
 from controllers.financeiro_controller import *
+from controllers.financeiro_planos_controller import (
+    buscar_plano_controller, atualizar_plano_controller,
+    desativar_plano_controller, listar_vinculos_controller,
+    trocar_plano_controller, cancelar_vinculo_controller,
+)
 from extensions.n8n_auth import n8n_api_key_required
 
 financeiros_bp = Blueprint("financeiros", __name__)
@@ -17,10 +22,46 @@ def listar_planos():
 def criar_plano():
     return criar_plano_controller()
 
+@financeiros_bp.route("/financeiro/planos/<int:plano_id>", methods=["GET"])
+@jwt_required()
+def buscar_plano(plano_id):
+    return buscar_plano_controller(plano_id)
+
+@financeiros_bp.route("/financeiro/planos/<int:plano_id>", methods=["PUT"])
+@jwt_required()
+def atualizar_plano(plano_id):
+    return atualizar_plano_controller(plano_id)
+
+@financeiros_bp.route("/financeiro/planos/<int:plano_id>", methods=["DELETE"])
+@jwt_required()
+def desativar_plano(plano_id):
+    return desativar_plano_controller(plano_id)
+
 @financeiros_bp.route("/financeiro/alunos/<int:aluno_id>/plano", methods=["POST"],)
 @jwt_required()
 def contratar_aluno(aluno_id):
     return contratar_aluno_controller(aluno_id)
+
+@financeiros_bp.route("/financeiro/alunos/<int:aluno_id>/planos", methods=["GET"])
+@jwt_required()
+def listar_planos_aluno(aluno_id):
+    return listar_vinculos_controller(aluno_id)
+
+@financeiros_bp.route(
+    "/financeiro/alunos/<int:aluno_id>/planos/<int:vinculo_id>",
+    methods=["PUT"],
+)
+@jwt_required()
+def trocar_plano_aluno(aluno_id, vinculo_id):
+    return trocar_plano_controller(aluno_id, vinculo_id)
+
+@financeiros_bp.route(
+    "/financeiro/alunos/<int:aluno_id>/planos/<int:vinculo_id>",
+    methods=["DELETE"],
+)
+@jwt_required()
+def cancelar_plano_aluno(aluno_id, vinculo_id):
+    return cancelar_vinculo_controller(aluno_id, vinculo_id)
 
 @financeiros_bp.route("/financeiro/mensalidades", methods=["GET"])
 @jwt_required()
@@ -68,4 +109,3 @@ def reservar_cobranca():
 @n8n_api_key_required
 def registrar_aceite_cobranca(reserva_id):
     return registrar_aceite_cobranca_controller(reserva_id)
-
