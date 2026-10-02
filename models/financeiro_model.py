@@ -163,6 +163,7 @@ class FinanceiroModel:
                     m.id,
                     m.aluno_id,
                     a.nome AS aluno_nome,
+                    ap.id AS aluno_plano_id,
                     ap.plano_id,
                     pl.nome AS plano_nome,
                     m.competencia,
@@ -191,7 +192,7 @@ class FinanceiroModel:
                 AND m.competencia >= %s
                 AND m.competencia < %s
                 AND (%s IS NULL OR m.aluno_id = %s)
-                GROUP BY m.id, a.nome, ap.plano_id, pl.nome
+                GROUP BY m.id, a.nome, ap.id, ap.plano_id, pl.nome
             ),
             resultado AS (
                 SELECT
