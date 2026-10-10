@@ -1,3 +1,4 @@
+from extensions.limiter_config import limiter
 from flask import Blueprint
 from controllers.usuarios_controller import *
 from flask_jwt_extended import jwt_required
@@ -37,13 +38,16 @@ def deletar_usuario(id):
 
 # Validado
 @usuarios_bp.route("/login", methods=["POST"])
+@limiter.limit("5 per minute; 30 per hour")
 def login_usuario():
     return login_usuario_controller()
 
 @usuarios_bp.route("/recuperar-senha", methods=["POST"])
+@limiter.limit("3 per 15 minutes")
 def recuperar_senha():
     return recuperar_senha_controller()
 
 @usuarios_bp.route("/validar-codigo-alterar-senha", methods=["POST"])
+@limiter.limit("5 per 15 minutes")
 def validar_codigo_alterar_senha():
     return validar_codigo_alterar_senha_controller()

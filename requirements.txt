@@ -7,3 +7,5 @@ psycopg2-binary==2.9.12
 bcrypt==5.0.0
 gunicorn==26.2.0
 tzdata==2026.4
+Flask-Limiter==4.1.1
+

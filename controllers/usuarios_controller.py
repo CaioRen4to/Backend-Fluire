@@ -73,8 +73,8 @@ def buscar_usuario_nome_controller(nome):
 
 # Validado no postman
 def buscar_todos_usuarios_controller():
-    usuario = UsuarioModel.buscar_todos_usuarios()
-
+    incluir_inativos = request.args.get("incluir_inativos", "0") in ("1", "true", "True")
+    usuario = UsuarioModel.buscar_todos_usuarios(incluir_inativos=incluir_inativos)
     return jsonify(usuario), 200
 
 
@@ -127,18 +127,13 @@ def deletar_usuario_controller(id):
         sucesso = UsuarioModel.deletar_usuario(id)
         if sucesso:
             return jsonify({
-                "mensagem": "Usuário deletado com sucesso"
+                "mensagem": "Usuário desativado com sucesso"
             }), 200
         else:
             return jsonify({
                 "erro": "Usuário não encontrado"
             }), 404
     except Exception as e:
-        erro_str = str(e).lower()
-        if "foreign key" in erro_str or "violates" in erro_str or "violam" in erro_str:
-            return jsonify({
-                "erro": "Não é possível excluir este usuário pois existem registros ou aulas associados a ele."
-            }), 409
         return jsonify({
             "erro": str(e)
         }), 400
@@ -167,6 +162,11 @@ def login_usuario_controller():
             return jsonify({
                 "erro": "Email ou senha inválidos"
             }), 401
+
+        if usuario.get("inativo"):
+            return jsonify({
+                "erro": "Este usuário foi desativado. Entre em contato com a administração."
+            }), 403
 
         token = create_access_token(identity=str(usuario["id"])) 
 
@@ -199,7 +199,7 @@ def recuperar_senha_controller():
 
         usuario = UsuarioModel.buscar_usuario_email(email)
 
-        if not usuario:
+        if not usuario or usuario.get("ativo") is False:
             return jsonify({
                 "mensagem": "Se o email estiver cadastrado, o código será enviado"
             }), 200

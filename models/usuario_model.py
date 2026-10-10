@@ -10,7 +10,7 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "INSERT INTO usuarios (nome, email, senha) VALUES (%s, %s, %s) RETURNING id",
+                    "INSERT INTO usuarios (nome, email, senha, ativo) VALUES (%s, %s, %s, true) RETURNING id",
                     (nome, email, senha_hash)
                 )
                 usuario_id = cursor.fetchone()["id"]
@@ -25,7 +25,7 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email FROM usuarios WHERE nome = %s",
+                    "SELECT id, nome, email, ativo FROM usuarios WHERE nome = %s",
                     (nome,),
                 )
                 return cursor.fetchone()
@@ -33,11 +33,14 @@ class UsuarioModel:
             connection.close()
 
     @staticmethod
-    def buscar_todos_usuarios():
+    def buscar_todos_usuarios(incluir_inativos=False):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT id, nome, email FROM usuarios")
+                if incluir_inativos:
+                    cursor.execute("SELECT id, nome, email, ativo FROM usuarios ORDER BY nome")
+                else:
+                    cursor.execute("SELECT id, nome, email, ativo FROM usuarios WHERE ativo = true ORDER BY nome")
                 return cursor.fetchall()
         finally:
             connection.close()
@@ -67,7 +70,7 @@ class UsuarioModel:
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                cursor.execute("DELETE FROM usuarios WHERE id = %s", (id,))
+                cursor.execute("UPDATE usuarios SET ativo = false WHERE id = %s", (id,))
                 connection.commit()
                 return cursor.rowcount > 0
         finally:
@@ -79,13 +82,13 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email FROM usuarios WHERE email = %s",
+                    "SELECT id, nome, email, ativo FROM usuarios WHERE email = %s",
                     (email,),
                 )
                 usuario = cursor.fetchone()
                 if not usuario:
                     return None
-                return {"id": usuario["id"], "nome": usuario["nome"], "email": usuario["email"]}
+                return {"id": usuario["id"], "nome": usuario["nome"], "email": usuario["email"], "ativo": usuario.get("ativo", True)}
         finally:
             connection.close()
 
@@ -95,12 +98,15 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email, senha FROM usuarios WHERE email = %s",
+                    "SELECT id, nome, email, senha, ativo FROM usuarios WHERE email = %s",
                     (email,)
                 )
                 usuario = cursor.fetchone()
                 if not usuario:
                     return None
+
+                if usuario.get("ativo") is False:
+                    return {"inativo": True}
 
                 senha_hash = usuario["senha"]
                 if isinstance(senha_hash, str):
@@ -120,7 +126,7 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE usuarios SET codigo_recuperacao = %s, codigo_expiracao = NOW() + INTERVAL '15 minutes' WHERE email = %s",
+                    "UPDATE usuarios SET codigo_recuperacao = %s, codigo_expiracao = NOW() + INTERVAL '15 minutes' WHERE email = %s AND ativo = true",
                     (codigo, email),
                 )
                 connection.commit()
@@ -135,7 +141,7 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email FROM usuarios WHERE email = %s AND codigo_recuperacao = %s AND codigo_expiracao > NOW()",
+                    "SELECT id, nome, email FROM usuarios WHERE email = %s AND codigo_recuperacao = %s AND codigo_expiracao > NOW() AND ativo = true",
                     (email, codigo),
                 )
                 usuario = cursor.fetchone()

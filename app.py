@@ -3,6 +3,7 @@ from flask_cors import CORS
 from dotenv import load_dotenv
 from flask_mail import Mail
 from extensions.jwt_config import init_jwt
+from extensions.limiter_config import init_limiter
 from config.settings import Config
 from config.json_provider import FluireJSONProvider
 from routes.aulas_routes import *
@@ -26,6 +27,9 @@ app.config.from_object(Config)
 
 # inicializa JWT
 init_jwt(app)
+
+# inicializa Rate Limiter
+init_limiter(app)
 
 # flask-mail
 app.config['MAIL_SERVER'] = 'smtp.gmail.com'
@@ -55,6 +59,10 @@ app.register_blueprint(usuarios_bp)
 app.register_blueprint(frequencias_bp)
 app.register_blueprint(financeiros_bp)
 app.register_blueprint(dashboard_bp)
+
+@app.errorhandler(429)
+def ratelimit_exceeded(e):
+    return {"erro": "Muitas requisições. Tente novamente em instantes."}, 429
 
 
 
