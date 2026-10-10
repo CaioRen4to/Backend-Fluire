@@ -1,6 +1,5 @@
 from config.database import get_connection
 import bcrypt
-from datetime import datetime, timedelta
 
 
 class UsuarioModel:
@@ -119,11 +118,10 @@ class UsuarioModel:
         connection = get_connection()
 
         try:
-            expiracao = datetime.now() + timedelta(minutes=15)
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE usuarios SET codigo_recuperacao = %s, codigo_expiracao = %s WHERE email = %s",
-                    (codigo, expiracao, email),
+                    "UPDATE usuarios SET codigo_recuperacao = %s, codigo_expiracao = NOW() + INTERVAL '15 minutes' WHERE email = %s",
+                    (codigo, email),
                 )
                 connection.commit()
                 return cursor.rowcount > 0

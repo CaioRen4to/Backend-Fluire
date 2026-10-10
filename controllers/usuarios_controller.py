@@ -134,6 +134,11 @@ def deletar_usuario_controller(id):
                 "erro": "Usuário não encontrado"
             }), 404
     except Exception as e:
+        erro_str = str(e).lower()
+        if "foreign key" in erro_str or "violates" in erro_str or "violam" in erro_str:
+            return jsonify({
+                "erro": "Não é possível excluir este usuário pois existem registros ou aulas associados a ele."
+            }), 409
         return jsonify({
             "erro": str(e)
         }), 400

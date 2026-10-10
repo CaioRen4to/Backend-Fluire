@@ -489,7 +489,7 @@ class FinanceiroModel:
     
                             WHERE m.situacao = 'ativa'
     
-                            AND m.vencimento IN (%s, %s, %s)
+                            AND m.vencimento = %s
     
                             AND NULLIF(
                                 BTRIM(a.telefone),

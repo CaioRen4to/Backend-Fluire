@@ -26,6 +26,7 @@ class RotasUsuariosTest(unittest.TestCase):
 
     def test_rotas_sensiveis_exigem_token(self):
         for method, url in (
+            (self.client.post, "/usuarios"),
             (self.client.get, "/usuarios"),
             (self.client.get, "/usuarios/Teste"),
             (self.client.put, "/usuarios/1"),
