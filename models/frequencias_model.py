@@ -52,7 +52,11 @@ def inserir_frequencia(aula_id, aluno_id, presente, data_presenca=None):
     try:
         with connection.cursor() as cursor:
             cursor.execute(
-                "INSERT INTO frequencias (aula_id, aluno_id, presente, data_presenca) VALUES (%s, %s, %s, %s) RETURNING id",
+                """
+                INSERT INTO frequencias (aula_id, aluno_id, presente, data_presenca)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id, aula_id, aluno_id, presente, data_presenca
+                """,
                 (aula_id, aluno_id, bool(presente), data_presenca or date.today())
             )
             connection.commit()

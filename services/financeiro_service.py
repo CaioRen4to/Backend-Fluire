@@ -1,6 +1,6 @@
 from decimal import Decimal, InvalidOperation
 from models.financeiro_model import FinanceiroModel, ErroFinanceiro, resumo_financeiro
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import re
 from zoneinfo import ZoneInfo
 
@@ -290,3 +290,63 @@ class FinanceiroService:
             })
 
         return {"inicio": inicio_texto, "meses": meses}
+    
+    @staticmethod
+    def listar_cobrancas_automacao_service(data_texto=None):
+        if data_texto is None:
+            data_referencia = datetime.now(
+                ZoneInfo("America/Sao_Paulo")
+            ).date()
+
+        else:
+            data_referencia = FinanceiroService._data_iso(
+                data_texto,
+                "data"
+            )
+
+        # Uma cobrança somente no primeiro dia após o vencimento.
+        vencimento_atrasado = data_referencia - timedelta(days=1)
+        cobrancas = FinanceiroModel.listar_cobrancas_automacao(vencimento_atrasado)
+
+        resultado = []
+
+        for cobranca in cobrancas:
+            telefone = "".join(
+                caractere
+                for caractere in str(cobranca["telefone"])
+                if caractere.isdigit()
+            )
+
+            # Número brasileiro sem código do país
+            if len(telefone) in (10, 11):
+                telefone = "55" + telefone
+
+            resultado.append({
+                "mensalidade_id": cobranca["mensalidade_id"],
+                "aluno_id": cobranca["aluno_id"],
+                "aluno_nome": cobranca["aluno_nome"],
+                "telefone": telefone,
+
+                "plano_id": cobranca["plano_id"],
+                "plano_nome": cobranca["plano_nome"],
+
+                "competencia": cobranca[
+                    "competencia"
+                ].isoformat(),
+
+                "vencimento": cobranca[
+                    "vencimento"
+                ].isoformat(),
+
+                "valor": str(cobranca["valor"]),
+                "valor_pago": str(cobranca["valor_pago"]),
+                "saldo": str(cobranca["saldo"]),
+
+                "tipo_aviso": cobranca["tipo_aviso"]
+            })
+
+        return {
+            "data_referencia": data_referencia.isoformat(),
+            "total": len(resultado),
+            "cobrancas": resultado
+        }

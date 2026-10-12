@@ -131,7 +131,12 @@ def atualizar_aula_controller(id):
 @jwt_required()
 def deletar_aula_controller(id):
     try:
-        AulasModel.deletar_aula(id)
+        usuario_logado_id = get_jwt_identity()
+        if usuario_logado_id and str(usuario_logado_id).isdigit():
+            usuario_logado_id = int(usuario_logado_id)
+        else:
+            usuario_logado_id = None
+        AulasModel.deletar_aula(id, usuario_logado_id)
         return jsonify({
             "mensagem": "Aula deletada com sucesso"
         }), 200

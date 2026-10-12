@@ -3,6 +3,7 @@ from flask_cors import CORS
 from dotenv import load_dotenv
 from flask_mail import Mail
 from extensions.jwt_config import init_jwt
+from extensions.limiter_config import init_limiter
 from config.settings import Config
 from config.json_provider import FluireJSONProvider
 from routes.aulas_routes import *
@@ -12,6 +13,7 @@ from routes.frequencias_routes import frequencias_bp
 from routes.usuarios_routes import usuarios_bp
 from routes.dashboard_routes import dashboard_bp
 from routes.aula_alunos_routes import aula_alunos_bp
+from routes.auditoria_routes import auditoria_bp
 import os
 
 
@@ -27,6 +29,9 @@ app.config.from_object(Config)
 # inicializa JWT
 init_jwt(app)
 
+# inicializa Rate Limiter
+init_limiter(app)
+
 # flask-mail
 app.config['MAIL_SERVER'] = 'smtp.gmail.com'
 app.config['MAIL_PORT'] = 587
@@ -37,6 +42,17 @@ app.config['MAIL_DEFAULT_SENDER'] = os.getenv('MAIL_USERNAME')
 
 Pmail = Mail(app)
 
+
+@app.get("/")
+def index():
+    return {"service": "backend-fluire", "status": "ok"}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
 app.register_blueprint(alunos_bp)
 app.register_blueprint(aulas_bp)
 app.register_blueprint(aula_alunos_bp)
@@ -44,6 +60,11 @@ app.register_blueprint(usuarios_bp)
 app.register_blueprint(frequencias_bp)
 app.register_blueprint(financeiros_bp)
 app.register_blueprint(dashboard_bp)
+app.register_blueprint(auditoria_bp)
+
+@app.errorhandler(429)
+def ratelimit_exceeded(e):
+    return {"erro": "Muitas requisições. Tente novamente em instantes."}, 429
 
 
 

@@ -163,6 +163,7 @@ class FinanceiroModel:
                     m.id,
                     m.aluno_id,
                     a.nome AS aluno_nome,
+                    ap.id AS aluno_plano_id,
                     ap.plano_id,
                     pl.nome AS plano_nome,
                     m.competencia,
@@ -191,7 +192,7 @@ class FinanceiroModel:
                 AND m.competencia >= %s
                 AND m.competencia < %s
                 AND (%s IS NULL OR m.aluno_id = %s)
-                GROUP BY m.id, a.nome, ap.plano_id, pl.nome
+                GROUP BY m.id, a.nome, ap.id, ap.plano_id, pl.nome
             ),
             resultado AS (
                 SELECT
@@ -438,113 +439,207 @@ class FinanceiroModel:
             raise
         finally:
             connection.close()
-
-def resumo_financeiro(inicio):
-    connection = get_connection()
-    try:
-        with connection.cursor() as cursor:
-            cursor.execute("""
-                WITH meses AS (
-                    SELECT generate_series(
-                        %s::date,
-                        %s::date + INTERVAL '3 months',
-                        INTERVAL '1 month'
-                    )::date AS mes
-                ),
-                pagamentos_mes AS (
-                    SELECT
-                        date_trunc(
-                            'month',
-                            recebido_em AT TIME ZONE 'America/Sao_Paulo'
-                        )::date AS mes,
-                        SUM(valor_informado) AS total
-                    FROM public.pagamentos
-                    WHERE situacao = 'confirmado'
-                    GROUP BY 1
-                ),
-                valores_alocados AS (
-                    SELECT
-                        pm.mensalidade_id,
-                        SUM(pm.valor_alocado) AS total
-                    FROM public.pagamento_mensalidades AS pm
-                    JOIN public.pagamentos AS p
-                      ON p.id = pm.pagamento_id
-                     AND p.aluno_id = pm.aluno_id
-                    WHERE p.situacao = 'confirmado'
-                    GROUP BY pm.mensalidade_id
-                ),
-                mensalidades_mes AS (
-                    SELECT
-                        date_trunc(
-                            'month', m.vencimento::timestamp
-                        )::date AS mes,
-                        SUM(
+            
+    @staticmethod
+    def listar_cobrancas_automacao(vencimento_atrasado):
+            connection = get_connection()
+    
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("""
+                        WITH resumo AS (
+                            SELECT
+                                m.id AS mensalidade_id,
+                                m.aluno_id,
+                                a.nome AS aluno_nome,
+                                a.telefone,
+                                m.competencia,
+                                m.vencimento,
+                                m.valor,
+                                pl.id AS plano_id,
+                                pl.nome AS plano_nome,
+    
+                                COALESCE(
+                                    SUM(pm.valor_alocado)
+                                        FILTER (
+                                            WHERE p.situacao = 'confirmado'
+                                        ),
+                                    0
+                                ) AS valor_pago
+    
+                            FROM public.mensalidades AS m
+    
+                            JOIN public.alunos AS a
+                                ON a.id = m.aluno_id
+    
+                            JOIN public.aluno_planos AS ap
+                                ON ap.id = m.aluno_plano_id
+                                AND ap.aluno_id = m.aluno_id
+    
+                            JOIN public.planos AS pl
+                                ON pl.id = ap.plano_id
+    
+                            LEFT JOIN public.pagamento_mensalidades AS pm
+                                ON pm.mensalidade_id = m.id
+                                AND pm.aluno_id = m.aluno_id
+    
+                            LEFT JOIN public.pagamentos AS p
+                                ON p.id = pm.pagamento_id
+                                AND p.aluno_id = pm.aluno_id
+    
+                            WHERE m.situacao = 'ativa'
+    
+                            AND m.vencimento = %s
+    
+                            AND NULLIF(
+                                BTRIM(a.telefone),
+                                ''
+                            ) IS NOT NULL
+    
+                            GROUP BY
+                                m.id,
+                                m.aluno_id,
+                                a.nome,
+                                a.telefone,
+                                m.competencia,
+                                m.vencimento,
+                                m.valor,
+                                pl.id,
+                                pl.nome
+                        )
+    
+                        SELECT
+                            *,
                             GREATEST(
-                                m.valor - COALESCE(a.total, 0), 0
-                            )
-                        ) AS total
-                    FROM public.mensalidades AS m
-                    LEFT JOIN valores_alocados AS a
-                      ON a.mensalidade_id = m.id
-                    WHERE m.situacao = 'ativa'
-                    GROUP BY 1
-                ),
-                avulsos_mes AS (
+                                valor - valor_pago,
+                                0
+                            ) AS saldo,
+    
+                            'atraso' AS tipo_aviso
+    
+                        FROM resumo
+    
+                        WHERE valor_pago < valor
+    
+                        ORDER BY
+                            vencimento,
+                            aluno_nome,
+                            mensalidade_id
+                    """, (vencimento_atrasado,))
+    
+                    return cursor.fetchall()
+    
+            finally:
+                connection.close()
+    
+    
+def resumo_financeiro(inicio):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    WITH meses AS (
+                        SELECT generate_series(
+                            %s::date,
+                            %s::date + INTERVAL '3 months',
+                            INTERVAL '1 month'
+                        )::date AS mes
+                    ),
+                    pagamentos_mes AS (
+                        SELECT
+                            date_trunc(
+                                'month',
+                                recebido_em AT TIME ZONE 'America/Sao_Paulo'
+                            )::date AS mes,
+                            SUM(valor_informado) AS total
+                        FROM public.pagamentos
+                        WHERE situacao = 'confirmado'
+                        GROUP BY 1
+                    ),
+                    valores_alocados AS (
+                        SELECT
+                            pm.mensalidade_id,
+                            SUM(pm.valor_alocado) AS total
+                        FROM public.pagamento_mensalidades AS pm
+                        JOIN public.pagamentos AS p
+                        ON p.id = pm.pagamento_id
+                        AND p.aluno_id = pm.aluno_id
+                        WHERE p.situacao = 'confirmado'
+                        GROUP BY pm.mensalidade_id
+                    ),
+                    mensalidades_mes AS (
+                        SELECT
+                            date_trunc(
+                                'month', m.vencimento::timestamp
+                            )::date AS mes,
+                            SUM(
+                                GREATEST(
+                                    m.valor - COALESCE(a.total, 0), 0
+                                )
+                            ) AS total
+                        FROM public.mensalidades AS m
+                        LEFT JOIN valores_alocados AS a
+                        ON a.mensalidade_id = m.id
+                        WHERE m.situacao = 'ativa'
+                        GROUP BY 1
+                    ),
+                    avulsos_mes AS (
+                        SELECT
+                            date_trunc(
+                                'month',
+                                (
+                                    CASE
+                                        WHEN situacao = 'realizado'
+                                            THEN realizado_em
+                                        ELSE data_prevista
+                                    END
+                                )::timestamp
+                            )::date AS mes,
+                            SUM(valor) FILTER (
+                                WHERE tipo = 'entrada'
+                                AND situacao = 'realizado'
+                            ) AS entradas_realizadas,
+                            SUM(valor) FILTER (
+                                WHERE tipo = 'saida'
+                                AND situacao = 'realizado'
+                            ) AS saidas_realizadas,
+                            SUM(valor) FILTER (
+                                WHERE tipo = 'entrada'
+                                AND situacao = 'previsto'
+                            ) AS entradas_previstas,
+                            SUM(valor) FILTER (
+                                WHERE tipo = 'saida'
+                                AND situacao = 'previsto'
+                            ) AS saidas_previstas
+                        FROM public.lancamentos_avulsos
+                        WHERE situacao <> 'cancelado'
+                        GROUP BY 1
+                    )
                     SELECT
-                        date_trunc(
-                            'month',
-                            (
-                                CASE
-                                    WHEN situacao = 'realizado'
-                                        THEN realizado_em
-                                    ELSE data_prevista
-                                END
-                            )::timestamp
-                        )::date AS mes,
-                        SUM(valor) FILTER (
-                            WHERE tipo = 'entrada'
-                              AND situacao = 'realizado'
-                        ) AS entradas_realizadas,
-                        SUM(valor) FILTER (
-                            WHERE tipo = 'saida'
-                              AND situacao = 'realizado'
-                        ) AS saidas_realizadas,
-                        SUM(valor) FILTER (
-                            WHERE tipo = 'entrada'
-                              AND situacao = 'previsto'
-                        ) AS entradas_previstas,
-                        SUM(valor) FILTER (
-                            WHERE tipo = 'saida'
-                              AND situacao = 'previsto'
-                        ) AS saidas_previstas
-                    FROM public.lancamentos_avulsos
-                    WHERE situacao <> 'cancelado'
-                    GROUP BY 1
-                )
-                SELECT
-                    meses.mes,
-                    COALESCE(p.total, 0) AS pagamentos_recebidos,
-                    COALESCE(a.entradas_realizadas, 0)
-                        AS outras_entradas_realizadas,
-                    COALESCE(a.saidas_realizadas, 0)
-                        AS saidas_realizadas,
-                    COALESCE(m.total, 0)
-                        AS mensalidades_em_aberto,
-                    COALESCE(a.entradas_previstas, 0)
-                        AS outras_entradas_previstas,
-                    COALESCE(a.saidas_previstas, 0)
-                        AS saidas_previstas
-                FROM meses
-                LEFT JOIN pagamentos_mes AS p ON p.mes = meses.mes
-                LEFT JOIN mensalidades_mes AS m ON m.mes = meses.mes
-                LEFT JOIN avulsos_mes AS a ON a.mes = meses.mes
-                ORDER BY meses.mes
-            """, (inicio, inicio))
+                        meses.mes,
+                        COALESCE(p.total, 0) AS pagamentos_recebidos,
+                        COALESCE(a.entradas_realizadas, 0)
+                            AS outras_entradas_realizadas,
+                        COALESCE(a.saidas_realizadas, 0)
+                            AS saidas_realizadas,
+                        COALESCE(m.total, 0)
+                            AS mensalidades_em_aberto,
+                        COALESCE(a.entradas_previstas, 0)
+                            AS outras_entradas_previstas,
+                        COALESCE(a.saidas_previstas, 0)
+                            AS saidas_previstas
+                    FROM meses
+                    LEFT JOIN pagamentos_mes AS p ON p.mes = meses.mes
+                    LEFT JOIN mensalidades_mes AS m ON m.mes = meses.mes
+                    LEFT JOIN avulsos_mes AS a ON a.mes = meses.mes
+                    ORDER BY meses.mes
+                """, (inicio, inicio))
 
-            return cursor.fetchall()
-    finally:
-        connection.close()
-
+                return cursor.fetchall()
+        finally:
+            connection.close()
+        
+    
 class RecursoNaoEncontrado(Exception):
     pass
 

@@ -56,13 +56,14 @@ class AulaAlunosModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute("""
-                    SELECT aa.id, aa.aula_id, aa.aluno_id,
-                           a.nome as aula_nome, al.nome as aluno_nome, aa.created_at
+                    SELECT aa.id, aa.aula_id, a.nome, a.horario_inicio,
+                           a.horario_fim, a.data_aula, a.dia_semana, a.frequencia,
+                           aa.created_at
                     FROM aula_alunos aa
                     INNER JOIN aulas a ON aa.aula_id = a.id
-                    INNER JOIN alunos al ON aa.aluno_id = al.id
-                    ORDER BY a.nome, al.nome
-                """)
+                    WHERE aa.aluno_id = %s
+                    ORDER BY a.nome
+                """, (aluno_id,))
                 return cursor.fetchall()
         finally:
             connection.close()

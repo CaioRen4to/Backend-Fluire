@@ -1,4 +1,5 @@
 from config.database import get_connection
+from models.auditoria_model import AuditoriaModel
 
 
 class AulasModel:
@@ -31,7 +32,7 @@ class AulasModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, usuario_id, horario_inicio, horario_fim, frequencia, dia_semana, created_by, updated_by, created_at, updated_at FROM aulas"
+                    "SELECT id, nome, usuario_id, horario_inicio, horario_fim, frequencia, data_aula, dia_semana, created_by, updated_by, created_at, updated_at FROM aulas"
                 )
                 return [
                     {
@@ -41,6 +42,7 @@ class AulasModel:
                         "horario_inicio": str(aula["horario_inicio"]),
                         "horario_fim": str(aula["horario_fim"]),
                         "frequencia": aula["frequencia"],
+                        "data_aula": str(aula["data_aula"]) if aula.get("data_aula") else None,
                         "dia_semana": aula["dia_semana"],
                         "created_by": aula.get("created_by"),
                         "updated_by": aula.get("updated_by"),
@@ -59,7 +61,7 @@ class AulasModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, usuario_id, horario_inicio, horario_fim, frequencia, dia_semana, created_by, updated_by, created_at, updated_at FROM aulas WHERE id = %s",
+                    "SELECT id, nome, usuario_id, horario_inicio, horario_fim, frequencia, data_aula, dia_semana, created_by, updated_by, created_at, updated_at FROM aulas WHERE id = %s",
                     (id,)
                 )
                 aula = cursor.fetchone()
@@ -72,6 +74,7 @@ class AulasModel:
                     "horario_inicio": str(aula["horario_inicio"]),
                     "horario_fim": str(aula["horario_fim"]),
                     "frequencia": aula["frequencia"],
+                    "data_aula": str(aula["data_aula"]) if aula.get("data_aula") else None,
                     "dia_semana": aula["dia_semana"],
                     "created_by": aula.get("created_by"),
                     "updated_by": aula.get("updated_by"),
@@ -101,10 +104,34 @@ class AulasModel:
             connection.close()
 
     @staticmethod
-    def deletar_aula(id):
+    def deletar_aula(id, usuario_logado_id=None):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id, nome, horario_inicio, horario_fim FROM public.aulas WHERE id = %s FOR UPDATE",
+                    (id,)
+                )
+                aula = cursor.fetchone()
+                if not aula:
+                    return 0
+
+                nome_aula = aula["nome"]
+                inicio = str(aula.get("horario_inicio") or "")[:5]
+                fim = str(aula.get("horario_fim") or "")[:5]
+                subtitulo = f"{inicio} - {fim}" if inicio and fim else ""
+
+                # Registra na auditoria antes da exclusão
+                AuditoriaModel.registrar_no_cursor(
+                    cursor=cursor,
+                    entidade="aula",
+                    acao="exclusao",
+                    entidade_id=id,
+                    titulo=nome_aula,
+                    subtitulo=subtitulo,
+                    usuario_id=usuario_logado_id,
+                )
+
                 cursor.execute("DELETE FROM aulas WHERE id = %s", (id,))
                 connection.commit()
 

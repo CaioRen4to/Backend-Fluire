@@ -1,5 +1,6 @@
 import unittest
-from unittest.mock import patch
+from datetime import date
+from unittest.mock import MagicMock, patch
 
 from flask import Flask
 from flask_jwt_extended import JWTManager, create_access_token
@@ -50,6 +51,62 @@ class DataAulaTest(unittest.TestCase):
         payload['data'] = payload.pop('data_aula')
         self.assertEqual(self.client.post('/aulas', json=payload, headers=self.headers).status_code, 201)
         self.assertEqual(criar.call_args.args[5], '2026-09-17')
+
+    def _conexao(self, *, uma_aula=None, aulas=None):
+        cursor = MagicMock()
+        cursor.fetchone.return_value = uma_aula
+        cursor.fetchall.return_value = aulas or []
+        contexto = MagicMock()
+        contexto.__enter__.return_value = cursor
+        conexao = MagicMock()
+        conexao.cursor.return_value = contexto
+        return conexao, cursor
+
+    @patch('models.aulas_model.get_connection')
+    def test_listagem_entrega_data_aula_para_agenda(self, conectar):
+        registro = {
+            'id': 14,
+            'nome': 'Teste',
+            'usuario_id': 9,
+            'horario_inicio': '08:00:00',
+            'horario_fim': '09:00:00',
+            'frequencia': 'Semanal',
+            'data_aula': date(2026, 10, 1),
+            'dia_semana': 'quinta-feira',
+            'created_by': 16,
+            'updated_by': None,
+            'created_at': None,
+            'updated_at': None,
+        }
+        conectar.return_value, cursor = self._conexao(aulas=[registro])
+
+        resultado = AulasModel.buscar_todas_aulas()
+
+        self.assertEqual(resultado[0]['data_aula'], '2026-10-01')
+        self.assertIn('data_aula', cursor.execute.call_args.args[0])
+
+    @patch('models.aulas_model.get_connection')
+    def test_detalhe_entrega_data_aula_para_edicao(self, conectar):
+        registro = {
+            'id': 14,
+            'nome': 'Teste',
+            'usuario_id': 9,
+            'horario_inicio': '08:00:00',
+            'horario_fim': '09:00:00',
+            'frequencia': 'Semanal',
+            'data_aula': date(2026, 10, 1),
+            'dia_semana': 'quinta-feira',
+            'created_by': 16,
+            'updated_by': None,
+            'created_at': None,
+            'updated_at': None,
+        }
+        conectar.return_value, cursor = self._conexao(uma_aula=registro)
+
+        resultado = AulasModel.buscar_aula_por_id(14)
+
+        self.assertEqual(resultado['data_aula'], '2026-10-01')
+        self.assertIn('data_aula', cursor.execute.call_args.args[0])
 
 
 if __name__ == '__main__':
