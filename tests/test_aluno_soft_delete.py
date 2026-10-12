@@ -25,8 +25,8 @@ class AlunoSoftDeleteTest(unittest.TestCase):
         conn.commit.assert_not_called()
 
     @patch("models.alunos_model.get_connection")
-    def test_soft_delete_atualiza_ativo_e_vinculos(self, mock_conn):
-        conn, cursor = self._mock_db({"id": 9, "ativo": True})
+    def test_delete_completo_remove_aluno_e_vinculos(self, mock_conn):
+        conn, cursor = self._mock_db({"id": 9, "nome": "Aluno Teste", "email": "teste@fluire.com", "ativo": True})
         mock_conn.return_value = conn
 
         resultado = AlunosModel.deletar_aluno(9, usuario_logado_id=16)
@@ -34,17 +34,23 @@ class AlunoSoftDeleteTest(unittest.TestCase):
         conn.commit.assert_called_once()
 
         chamadas_sql = [call.args[0] for call in cursor.execute.call_args_list]
-        
+
         # 1. Deve verificar o aluno com FOR UPDATE
-        self.assertTrue(any("SELECT id FROM alunos WHERE id = %s FOR UPDATE" in sql for sql in chamadas_sql))
-        # 2. Deve cancelar mensalidades ativas sem pagamento
-        self.assertTrue(any("UPDATE public.mensalidades" in sql and "situacao = 'cancelada'" in sql for sql in chamadas_sql))
-        # 3. Deve encerrar/cancelar aluno_planos
-        self.assertTrue(any("UPDATE public.aluno_planos" in sql for sql in chamadas_sql))
-        # 4. Deve remover de turmas futuras em aula_alunos
+        self.assertTrue(any("WHERE id = %s FOR UPDATE" in sql for sql in chamadas_sql))
+        # 2. Deve registrar evento na auditoria
+        self.assertTrue(any("INSERT INTO public.auditoria" in sql for sql in chamadas_sql))
+        # 3. Deve remover envios de cobrança
+        self.assertTrue(any("DELETE FROM automacoes.cobranca_envios" in sql for sql in chamadas_sql))
+        # 4. Deve remover pagamentos e mensalidades
+        self.assertTrue(any("DELETE FROM public.pagamentos" in sql for sql in chamadas_sql))
+        # 5. Deve remover planos e mensalidades
+        self.assertTrue(any("DELETE FROM public.mensalidades" in sql for sql in chamadas_sql))
+        self.assertTrue(any("DELETE FROM public.aluno_planos" in sql for sql in chamadas_sql))
+        # 6. Deve remover aula_alunos e frequencias
         self.assertTrue(any("DELETE FROM public.aula_alunos" in sql for sql in chamadas_sql))
-        # 5. Deve marcar ativo = false em alunos
-        self.assertTrue(any("UPDATE public.alunos SET ativo = false" in sql for sql in chamadas_sql))
+        self.assertTrue(any("DELETE FROM public.frequencias" in sql for sql in chamadas_sql))
+        # 7. Deve remover definitivamente de alunos
+        self.assertTrue(any("DELETE FROM public.alunos WHERE id = %s" in sql for sql in chamadas_sql))
 
 
 if __name__ == "__main__":

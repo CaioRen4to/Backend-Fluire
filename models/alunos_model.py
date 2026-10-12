@@ -1,6 +1,7 @@
 from config.database import get_connection
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from models.auditoria_model import AuditoriaModel
 
 
 class AlunosModel:
@@ -62,49 +63,45 @@ class AlunosModel:
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT id FROM alunos WHERE id = %s FOR UPDATE", (id,))
+                cursor.execute("SELECT id, nome, email, telefone FROM public.alunos WHERE id = %s FOR UPDATE", (id,))
                 aluno = cursor.fetchone()
                 if not aluno:
                     return False
 
-                hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
-                mes = hoje.replace(day=1)
+                nome_aluno = (aluno.get("nome") if isinstance(aluno, dict) else None) or f"Aluno #{id}"
+                subtitulo = ((aluno.get("email") or aluno.get("telefone") or "") if isinstance(aluno, dict) else "")
 
-                # 1. Cancela mensalidades ativas a partir do mes atual que nao possuem pagamento
-                cursor.execute("""
-                    UPDATE public.mensalidades m
-                    SET situacao = 'cancelada'
-                    WHERE m.aluno_id = %s
-                      AND m.situacao = 'ativa'
-                      AND m.competencia >= %s
-                      AND NOT EXISTS (
-                          SELECT 1 FROM public.pagamento_mensalidades pm
-                          WHERE pm.mensalidade_id = m.id
-                      )
-                """, (id, mes))
-
-                # 2. Encerra ou cancela vinculos de planos ativos
-                cursor.execute("""
-                    UPDATE public.aluno_planos
-                    SET situacao = CASE WHEN inicio_em >= %(mes)s THEN 'cancelado' ELSE 'encerrado' END,
-                        fim_em   = CASE WHEN inicio_em >= %(mes)s THEN fim_em ELSE (%(mes)s::date - 1) END
-                    WHERE aluno_id = %(id)s AND situacao = 'ativo'
-                """, {"id": id, "mes": mes})
-
-                # 3. Remove das turmas futuras
-                cursor.execute("""
-                    DELETE FROM public.aula_alunos aa
-                    USING public.aulas a
-                    WHERE aa.aula_id = a.id
-                      AND aa.aluno_id = %s
-                      AND (a.data_aula IS NULL OR a.data_aula >= %s)
-                """, (id, hoje))
-
-                # 4. Soft delete: desativa o aluno preservando integridade e historico
-                cursor.execute(
-                    "UPDATE public.alunos SET ativo = false, updated_by = %s WHERE id = %s",
-                    (usuario_logado_id, id)
+                # 1. Registra o evento de exclusão na auditoria antes de remover do banco
+                AuditoriaModel.registrar_no_cursor(
+                    cursor=cursor,
+                    entidade="aluno",
+                    acao="exclusao",
+                    entidade_id=id,
+                    titulo=nome_aluno,
+                    subtitulo=subtitulo,
+                    usuario_id=usuario_logado_id,
                 )
+
+                # 2. Remove dependências de automações vinculadas às mensalidades do aluno
+                cursor.execute("""
+                    DELETE FROM automacoes.cobranca_envios
+                    WHERE mensalidade_id IN (SELECT id FROM public.mensalidades WHERE aluno_id = %s)
+                """, (id,))
+
+                # 2. Remove pagamentos e alocações de mensalidades
+                cursor.execute("DELETE FROM public.pagamento_mensalidades WHERE aluno_id = %s", (id,))
+                cursor.execute("DELETE FROM public.pagamentos WHERE aluno_id = %s", (id,))
+
+                # 3. Remove mensalidades e vínculos de planos do aluno
+                cursor.execute("DELETE FROM public.mensalidades WHERE aluno_id = %s", (id,))
+                cursor.execute("DELETE FROM public.aluno_planos WHERE aluno_id = %s", (id,))
+
+                # 4. Remove vínculos de turmas e registros de frequência
+                cursor.execute("DELETE FROM public.aula_alunos WHERE aluno_id = %s", (id,))
+                cursor.execute("DELETE FROM public.frequencias WHERE aluno_id = %s", (id,))
+
+                # 5. Exclusão definitiva: remove o aluno totalmente do banco de dados
+                cursor.execute("DELETE FROM public.alunos WHERE id = %s", (id,))
                 connection.commit()
                 return cursor.rowcount > 0
         except Exception:

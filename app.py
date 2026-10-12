@@ -13,6 +13,7 @@ from routes.frequencias_routes import frequencias_bp
 from routes.usuarios_routes import usuarios_bp
 from routes.dashboard_routes import dashboard_bp
 from routes.aula_alunos_routes import aula_alunos_bp
+from routes.auditoria_routes import auditoria_bp
 import os
 
 
@@ -59,6 +60,7 @@ app.register_blueprint(usuarios_bp)
 app.register_blueprint(frequencias_bp)
 app.register_blueprint(financeiros_bp)
 app.register_blueprint(dashboard_bp)
+app.register_blueprint(auditoria_bp)
 
 @app.errorhandler(429)
 def ratelimit_exceeded(e):
