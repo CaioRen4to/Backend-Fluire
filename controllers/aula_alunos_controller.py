@@ -196,6 +196,7 @@ def obter_aulas_por_aluno_controller(aluno_id):
                 "nome": aula["nome"],
                 "horario_inicio": aula["horario_inicio"],
                 "horario_fim": aula["horario_fim"],
+                "data_aula": str(aula["data_aula"]) if aula.get("data_aula") else None,
                 "dia_semana": aula["dia_semana"],
                 "frequencia": aula["frequencia"],
                 "associado_em": aula["created_at"]

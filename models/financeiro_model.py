@@ -1,0 +1,659 @@
+from config.database import get_connection
+from datetime import date, timedelta
+from decimal import Decimal
+
+class FinanceiroModel:
+    @staticmethod
+    def listar_planos():
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                               SELECT id, nome, descricao, duracao_meses, valor_ciclo, ativo, criado_em 
+                               FROM public.planos 
+                               ORDER BY nome, duracao_meses""")
+                
+                return cursor.fetchall()
+
+        except Exception as e:
+            raise Exception(f"Erro ao listar planos: {str(e)}")
+        finally:
+            connection.close()
+            
+    @staticmethod
+    def criar_plano(nome, descricao, duracao_meses, valor_ciclo):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                               INSERT INTO public.planos 
+                                    (nome, descricao, duracao_meses, valor_ciclo) 
+                               VALUES (%s, %s, %s, %s)
+                               RETURNING id, nome, descricao, duracao_meses, valor_ciclo, ativo, criado_em""",
+                               (nome, descricao, duracao_meses, valor_ciclo))
+                plano = cursor.fetchone()
+                
+            connection.commit()
+            return plano
+
+        except Exception as e:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+            
+    @staticmethod  
+    def contratar_aluno(aluno_id, plano_id, inicio_em, dia_vencimento):
+        connection = get_connection()
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id FROM public.alunos WHERE id = %s FOR UPDATE",
+                    (aluno_id,),
+                )
+                if not cursor.fetchone():
+                    raise RecursoNaoEncontrado("Aluno não encontrado")
+
+                cursor.execute("""
+                    SELECT id, duracao_meses, valor_ciclo
+                    FROM public.planos
+                    WHERE id = %s AND ativo = true
+                    FOR SHARE
+                """, (plano_id,))
+                plano = cursor.fetchone()
+
+                if not plano:
+                    raise RecursoNaoEncontrado("Plano ativo não encontrado")
+
+                duracao = plano["duracao_meses"]
+                valor_ciclo = plano["valor_ciclo"]
+                fim_em = primeiro_dia_outro_mes(
+                    inicio_em, duracao
+                ) - timedelta(days=1)
+
+                cursor.execute("""
+                    SELECT id
+                    FROM public.aluno_planos
+                    WHERE aluno_id = %s
+                      AND situacao = 'ativo'
+                      AND inicio_em <= %s
+                      AND (fim_em IS NULL OR fim_em >= %s)
+                    LIMIT 1
+                """, (aluno_id, fim_em, inicio_em))
+
+                if cursor.fetchone():
+                    raise ContratoSobreposto(
+                        "Aluno já possui um plano ativo nesse período"
+                    )
+
+                cursor.execute("""
+                    INSERT INTO public.aluno_planos
+                        (aluno_id, plano_id, inicio_em, fim_em,
+                         dia_vencimento, duracao_meses, valor_ciclo)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id
+                """, (
+                    aluno_id, plano_id, inicio_em, fim_em,
+                    dia_vencimento, duracao, valor_ciclo
+                ))
+                aluno_plano_id = cursor.fetchone()["id"]
+
+                centavos = int(valor_ciclo * 100)
+                valor_base, centavos_restantes = divmod(centavos, duracao)
+                mensalidades = []
+
+                for indice in range(duracao):
+                    competencia = primeiro_dia_outro_mes(inicio_em, indice)
+                    vencimento = date(
+                        competencia.year,
+                        competencia.month,
+                        dia_vencimento,
+                    )
+
+                    # O último mês recebe os centavos que sobrarem.
+                    valor_mensal = Decimal(
+                        valor_base + (
+                            centavos_restantes
+                            if indice == duracao - 1 else 0
+                        )
+                    ) / Decimal("100")
+
+                    cursor.execute("""
+                        INSERT INTO public.mensalidades
+                            (aluno_plano_id, aluno_id, competencia,
+                             vencimento, valor)
+                        VALUES (%s, %s, %s, %s, %s)
+                        RETURNING id
+                    """, (
+                        aluno_plano_id, aluno_id, competencia,
+                        vencimento, valor_mensal
+                    ))
+
+                    mensalidades.append({
+                        "id": cursor.fetchone()["id"],
+                        "competencia": competencia.isoformat(),
+                        "vencimento": vencimento.isoformat(),
+                        "valor": str(valor_mensal),
+                    })
+
+            connection.commit()
+
+            return {
+                "aluno_plano_id": aluno_plano_id,
+                "aluno_id": aluno_id,
+                "plano_id": plano_id,
+                "inicio_em": inicio_em.isoformat(),
+                "fim_em": fim_em.isoformat(),
+                "valor_ciclo": str(valor_ciclo),
+                "mensalidades": mensalidades,
+            }
+
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+            
+    @staticmethod
+    def listar_mensalidades(inicio, fim, aluno_id=None, status=None):
+        sql = """
+            WITH resumo AS (
+                SELECT
+                    m.id,
+                    m.aluno_id,
+                    a.nome AS aluno_nome,
+                    ap.id AS aluno_plano_id,
+                    ap.plano_id,
+                    pl.nome AS plano_nome,
+                    m.competencia,
+                    m.vencimento,
+                    m.valor,
+                    COALESCE(
+                        SUM(pm.valor_alocado)
+                            FILTER (WHERE p.situacao = 'confirmado'),
+                        0
+                    ) AS valor_pago
+                FROM public.mensalidades AS m
+                JOIN public.alunos AS a
+                    ON a.id = m.aluno_id
+                JOIN public.aluno_planos AS ap
+                    ON ap.id = m.aluno_plano_id
+                AND ap.aluno_id = m.aluno_id
+                JOIN public.planos AS pl
+                    ON pl.id = ap.plano_id
+                LEFT JOIN public.pagamento_mensalidades AS pm
+                    ON pm.mensalidade_id = m.id
+                AND pm.aluno_id = m.aluno_id
+                LEFT JOIN public.pagamentos AS p
+                    ON p.id = pm.pagamento_id
+                AND p.aluno_id = pm.aluno_id
+                WHERE m.situacao = 'ativa'
+                AND m.competencia >= %s
+                AND m.competencia < %s
+                AND (%s IS NULL OR m.aluno_id = %s)
+                GROUP BY m.id, a.nome, ap.id, ap.plano_id, pl.nome
+            ),
+            resultado AS (
+                SELECT
+                    resumo.*,
+                    GREATEST(valor - valor_pago, 0) AS saldo,
+                    CASE
+                        WHEN valor_pago >= valor THEN 'pago'
+                        WHEN vencimento < (NOW() AT TIME ZONE 'America/Sao_Paulo')::date
+                            THEN 'vencido'
+                        WHEN valor_pago > 0 THEN 'parcial'
+                        ELSE 'pendente'
+                    END AS status_pagamento
+                FROM resumo
+            )
+            SELECT *
+            FROM resultado
+            WHERE (%s IS NULL OR status_pagamento = %s)
+            ORDER BY vencimento, aluno_nome, id
+        """
+
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    sql,
+                    (inicio, fim, aluno_id, aluno_id, status, status)
+                )
+                return cursor.fetchall()
+        finally:
+            connection.close()
+    
+    @staticmethod
+    def registrar_pagamento(aluno_id, meio, valor_total, itens, observacao, usuario_id):
+        connection = get_connection()
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id FROM public.alunos WHERE id = %s",
+                    (aluno_id,)
+                )
+                if cursor.fetchone() is None:
+                    raise ErroFinanceiro("Aluno não encontrado", 404)
+
+                ids = sorted(item["mensalidade_id"] for item in itens)
+
+                # Bloqueia as mensalidades durante a conferência do saldo.
+                cursor.execute("""
+                    SELECT id, valor
+                    FROM public.mensalidades
+                    WHERE id = ANY(%s)
+                    AND aluno_id = %s
+                    AND situacao = 'ativa'
+                    ORDER BY id
+                    FOR UPDATE
+                """, (ids, aluno_id))
+
+                mensalidades = {
+                    row["id"]: row for row in cursor.fetchall()
+                }
+
+                if len(mensalidades) != len(ids):
+                    raise ErroFinanceiro(
+                        "Uma mensalidade não existe, está cancelada "
+                        "ou pertence a outro aluno",
+                        404
+                    )
+
+                cursor.execute("""
+                    SELECT
+                        pm.mensalidade_id,
+                        COALESCE(SUM(pm.valor_alocado), 0) AS total_pago
+                    FROM public.pagamento_mensalidades AS pm
+                    JOIN public.pagamentos AS p
+                    ON p.id = pm.pagamento_id
+                    AND p.aluno_id = pm.aluno_id
+                    WHERE pm.mensalidade_id = ANY(%s)
+                    AND p.situacao = 'confirmado'
+                    GROUP BY pm.mensalidade_id
+                """, (ids,))
+
+                ja_pago = {
+                    row["mensalidade_id"]: row["total_pago"]
+                    for row in cursor.fetchall()
+                }
+
+                for item in itens:
+                    mensalidade_id = item["mensalidade_id"]
+                    valor_alocado = item["valor_alocado"]
+
+                    saldo = (
+                        mensalidades[mensalidade_id]["valor"]
+                        - ja_pago.get(mensalidade_id, Decimal("0"))
+                    )
+
+                    if valor_alocado > saldo:
+                        raise ErroFinanceiro(
+                            f"Valor alocado excede o saldo da "
+                            f"mensalidade {mensalidade_id}",
+                            409
+                        )
+
+                cursor.execute("""
+                    INSERT INTO public.pagamentos (
+                        aluno_id,
+                        valor_informado,
+                        meio,
+                        situacao,
+                        recebido_em,
+                        validado_em,
+                        observacao, 
+                        registrado_por, 
+                        validado_por
+                    )
+                    VALUES (%s, %s, %s, 'confirmado', NOW(), NOW(), %s, %s, %s)
+                    RETURNING id, recebido_em
+                """, (aluno_id, valor_total, meio, observacao, usuario_id, usuario_id))
+
+                pagamento = cursor.fetchone()
+
+                for item in itens:
+                    cursor.execute("""
+                        INSERT INTO public.pagamento_mensalidades (
+                            pagamento_id,
+                            mensalidade_id,
+                            aluno_id,
+                            valor_alocado
+                        )
+                        VALUES (%s, %s, %s, %s)
+                    """, (
+                        pagamento["id"],
+                        item["mensalidade_id"],
+                        aluno_id,
+                        item["valor_alocado"]
+                    ))
+
+            connection.commit()
+
+            return {
+                "id": pagamento["id"],
+                "aluno_id": aluno_id,
+                "meio": meio,
+                "situacao": "confirmado",
+                "valor_informado": str(valor_total),
+                "recebido_em": pagamento["recebido_em"],
+                "mensalidades": [
+                    {
+                        "mensalidade_id": item["mensalidade_id"],
+                        "valor_alocado": str(item["valor_alocado"])
+                    }
+                    for item in itens
+                ]
+            }
+
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+    
+    @staticmethod
+    def criar_lancamento(tipo, descricao, valor, data_prevista, usuario_id):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    INSERT INTO public.lancamentos_avulsos
+                        (tipo, descricao, valor, data_prevista, registrado_por)
+                    VALUES (%s, %s, %s, %s, %s)
+                    RETURNING *
+                """, (tipo, descricao, valor, data_prevista, usuario_id))
+                resultado = cursor.fetchone()
+
+            connection.commit()
+            return resultado
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    @staticmethod
+    def listar_lancamentos(inicio, fim, tipo=None):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    WITH lancamentos AS (
+                        SELECT
+                            id, tipo, descricao, valor, data_prevista,
+                            realizado_em, situacao,
+                            CASE
+                                WHEN situacao = 'realizado' THEN realizado_em
+                                ELSE data_prevista
+                            END AS data_fluxo
+                        FROM public.lancamentos_avulsos
+                        WHERE situacao <> 'cancelado'
+                    )
+                    SELECT *
+                    FROM lancamentos
+                    WHERE data_fluxo >= %s
+                    AND data_fluxo < %s
+                    AND (%s IS NULL OR tipo = %s)
+                    ORDER BY data_fluxo, id
+                """, (inicio, fim, tipo, tipo))
+                return cursor.fetchall()
+        finally:
+            connection.close()
+
+    @staticmethod
+    def realizar_lancamento(lancamento_id, realizado_em):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    SELECT id, situacao
+                    FROM public.lancamentos_avulsos
+                    WHERE id = %s
+                    FOR UPDATE
+                """, (lancamento_id,))
+                atual = cursor.fetchone()
+
+                if atual is None:
+                    raise ErroFinanceiro("Lançamento não encontrado", 404)
+                if atual["situacao"] != "previsto":
+                    raise ErroFinanceiro(
+                        "Somente um lançamento previsto pode ser realizado",
+                        409
+                    )
+
+                cursor.execute("""
+                    UPDATE public.lancamentos_avulsos
+                    SET situacao = 'realizado',
+                        realizado_em = %s
+                    WHERE id = %s
+                    RETURNING *
+                """, (realizado_em, lancamento_id))
+                resultado = cursor.fetchone()
+
+            connection.commit()
+            return resultado
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+            
+    @staticmethod
+    def listar_cobrancas_automacao(vencimento_atrasado):
+            connection = get_connection()
+    
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("""
+                        WITH resumo AS (
+                            SELECT
+                                m.id AS mensalidade_id,
+                                m.aluno_id,
+                                a.nome AS aluno_nome,
+                                a.telefone,
+                                m.competencia,
+                                m.vencimento,
+                                m.valor,
+                                pl.id AS plano_id,
+                                pl.nome AS plano_nome,
+    
+                                COALESCE(
+                                    SUM(pm.valor_alocado)
+                                        FILTER (
+                                            WHERE p.situacao = 'confirmado'
+                                        ),
+                                    0
+                                ) AS valor_pago
+    
+                            FROM public.mensalidades AS m
+    
+                            JOIN public.alunos AS a
+                                ON a.id = m.aluno_id
+    
+                            JOIN public.aluno_planos AS ap
+                                ON ap.id = m.aluno_plano_id
+                                AND ap.aluno_id = m.aluno_id
+    
+                            JOIN public.planos AS pl
+                                ON pl.id = ap.plano_id
+    
+                            LEFT JOIN public.pagamento_mensalidades AS pm
+                                ON pm.mensalidade_id = m.id
+                                AND pm.aluno_id = m.aluno_id
+    
+                            LEFT JOIN public.pagamentos AS p
+                                ON p.id = pm.pagamento_id
+                                AND p.aluno_id = pm.aluno_id
+    
+                            WHERE m.situacao = 'ativa'
+    
+                            AND m.vencimento = %s
+    
+                            AND NULLIF(
+                                BTRIM(a.telefone),
+                                ''
+                            ) IS NOT NULL
+    
+                            GROUP BY
+                                m.id,
+                                m.aluno_id,
+                                a.nome,
+                                a.telefone,
+                                m.competencia,
+                                m.vencimento,
+                                m.valor,
+                                pl.id,
+                                pl.nome
+                        )
+    
+                        SELECT
+                            *,
+                            GREATEST(
+                                valor - valor_pago,
+                                0
+                            ) AS saldo,
+    
+                            'atraso' AS tipo_aviso
+    
+                        FROM resumo
+    
+                        WHERE valor_pago < valor
+    
+                        ORDER BY
+                            vencimento,
+                            aluno_nome,
+                            mensalidade_id
+                    """, (vencimento_atrasado,))
+    
+                    return cursor.fetchall()
+    
+            finally:
+                connection.close()
+    
+    
+def resumo_financeiro(inicio):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    WITH meses AS (
+                        SELECT generate_series(
+                            %s::date,
+                            %s::date + INTERVAL '3 months',
+                            INTERVAL '1 month'
+                        )::date AS mes
+                    ),
+                    pagamentos_mes AS (
+                        SELECT
+                            date_trunc(
+                                'month',
+                                recebido_em AT TIME ZONE 'America/Sao_Paulo'
+                            )::date AS mes,
+                            SUM(valor_informado) AS total
+                        FROM public.pagamentos
+                        WHERE situacao = 'confirmado'
+                        GROUP BY 1
+                    ),
+                    valores_alocados AS (
+                        SELECT
+                            pm.mensalidade_id,
+                            SUM(pm.valor_alocado) AS total
+                        FROM public.pagamento_mensalidades AS pm
+                        JOIN public.pagamentos AS p
+                        ON p.id = pm.pagamento_id
+                        AND p.aluno_id = pm.aluno_id
+                        WHERE p.situacao = 'confirmado'
+                        GROUP BY pm.mensalidade_id
+                    ),
+                    mensalidades_mes AS (
+                        SELECT
+                            date_trunc(
+                                'month', m.vencimento::timestamp
+                            )::date AS mes,
+                            SUM(
+                                GREATEST(
+                                    m.valor - COALESCE(a.total, 0), 0
+                                )
+                            ) AS total
+                        FROM public.mensalidades AS m
+                        LEFT JOIN valores_alocados AS a
+                        ON a.mensalidade_id = m.id
+                        WHERE m.situacao = 'ativa'
+                        GROUP BY 1
+                    ),
+                    avulsos_mes AS (
+                        SELECT
+                            date_trunc(
+                                'month',
+                                (
+                                    CASE
+                                        WHEN situacao = 'realizado'
+                                            THEN realizado_em
+                                        ELSE data_prevista
+                                    END
+                                )::timestamp
+                            )::date AS mes,
+                            SUM(valor) FILTER (
+                                WHERE tipo = 'entrada'
+                                AND situacao = 'realizado'
+                            ) AS entradas_realizadas,
+                            SUM(valor) FILTER (
+                                WHERE tipo = 'saida'
+                                AND situacao = 'realizado'
+                            ) AS saidas_realizadas,
+                            SUM(valor) FILTER (
+                                WHERE tipo = 'entrada'
+                                AND situacao = 'previsto'
+                            ) AS entradas_previstas,
+                            SUM(valor) FILTER (
+                                WHERE tipo = 'saida'
+                                AND situacao = 'previsto'
+                            ) AS saidas_previstas
+                        FROM public.lancamentos_avulsos
+                        WHERE situacao <> 'cancelado'
+                        GROUP BY 1
+                    )
+                    SELECT
+                        meses.mes,
+                        COALESCE(p.total, 0) AS pagamentos_recebidos,
+                        COALESCE(a.entradas_realizadas, 0)
+                            AS outras_entradas_realizadas,
+                        COALESCE(a.saidas_realizadas, 0)
+                            AS saidas_realizadas,
+                        COALESCE(m.total, 0)
+                            AS mensalidades_em_aberto,
+                        COALESCE(a.entradas_previstas, 0)
+                            AS outras_entradas_previstas,
+                        COALESCE(a.saidas_previstas, 0)
+                            AS saidas_previstas
+                    FROM meses
+                    LEFT JOIN pagamentos_mes AS p ON p.mes = meses.mes
+                    LEFT JOIN mensalidades_mes AS m ON m.mes = meses.mes
+                    LEFT JOIN avulsos_mes AS a ON a.mes = meses.mes
+                    ORDER BY meses.mes
+                """, (inicio, inicio))
+
+                return cursor.fetchall()
+        finally:
+            connection.close()
+        
+    
+class RecursoNaoEncontrado(Exception):
+    pass
+
+
+class ContratoSobreposto(Exception):
+    pass
+
+
+class ErroFinanceiro(Exception):
+    def __init__(self, mensagem, status=400):
+        super().__init__(mensagem)
+        self.status = status
+
+
+def primeiro_dia_outro_mes(data, quantidade):
+    indice = data.year * 12 + data.month - 1 + quantidade
+    return date(indice // 12, indice % 12 + 1, 1)

@@ -53,9 +53,8 @@ def registrar_frequencias_controller():
             "erro": "Presente obrigatório"
         }), 400
 
-    validar_presente(presente)
-
     try:
+        validar_presente(presente)
         resultado = registrar_frequencias_service(aula_id, aluno_id, presente, data_presenca)
         return jsonify(resultado), 201
     except Exception as e:
@@ -72,8 +71,8 @@ def atualizar_frequencias_controller(id):
     aluno_id = dados.get("aluno_id")
     presente = dados.get("presente")
 
-    validar_presente(presente)
     try:
+        validar_presente(presente)
         resultado = atualizar_frequencias_service(id, aula_id, aluno_id, presente)
         return jsonify(resultado), 200
     except Exception as e:
