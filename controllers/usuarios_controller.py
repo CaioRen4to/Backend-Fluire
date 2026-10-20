@@ -83,11 +83,10 @@ def atualizar_usuario_controller(id):
     if not usuario_logado_pode_alterar(id):
         return jsonify({"erro": "Você não pode alterar outro usuário"}), 403
 
-    dados = request.json
+    dados = request.get_json(silent=True) or {}
 
-    nome = dados.get("nome")
-    email = dados.get("email")
-    senha = dados.get("senha")
+    nome = (dados.get("nome") or "").strip() if isinstance(dados.get("nome"), str) else dados.get("nome")
+    email = (dados.get("email") or "").strip() if isinstance(dados.get("email"), str) else dados.get("email")
 
     if not nome:
         return jsonify({
@@ -99,23 +98,29 @@ def atualizar_usuario_controller(id):
             "erro": "Email obrigatório"
         }), 400
 
-    senha_hash = None
-    if senha:
-        senha_hash = bcrypt.hashpw(senha.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-
     try:
-        sucesso = UsuarioModel.atualizar_usuario(id, nome, email, senha_hash)
+        sucesso = UsuarioModel.atualizar_usuario(id, nome, email, None)
         if sucesso:
             return jsonify({
-                "mensagem": "Usuário atualizado com sucesso"
+                "mensagem": "Usuário atualizado com sucesso",
+                "usuario": {
+                    "id": id,
+                    "nome": nome,
+                    "email": email
+                }
             }), 200
         else:
             return jsonify({
                 "erro": "Usuário não encontrado"
             }), 404
     except Exception as e:
+        erro_str = str(e)
+        if any(termo in erro_str.lower() for termo in ("duplicate key", "unique constraint", "usuarios_email", "already exists")):
+            return jsonify({
+                "erro": "Email já cadastrado"
+            }), 409
         return jsonify({
-            "erro": str(e)
+            "erro": erro_str
         }), 400
 
 # Validado no postman
