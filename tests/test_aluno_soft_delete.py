@@ -46,8 +46,8 @@ class AlunoSoftDeleteTest(unittest.TestCase):
         # 5. Deve remover planos e mensalidades
         self.assertTrue(any("DELETE FROM public.mensalidades" in sql for sql in chamadas_sql))
         self.assertTrue(any("DELETE FROM public.aluno_planos" in sql for sql in chamadas_sql))
-        # 6. Deve remover aula_alunos e frequencias
-        self.assertTrue(any("DELETE FROM public.aula_alunos" in sql for sql in chamadas_sql))
+        # 6. Deve remover turmas_aluno e frequencias
+        self.assertTrue(any("DELETE FROM public.turmas_aluno" in sql for sql in chamadas_sql))
         self.assertTrue(any("DELETE FROM public.frequencias" in sql for sql in chamadas_sql))
         # 7. Deve remover definitivamente de alunos
         self.assertTrue(any("DELETE FROM public.alunos WHERE id = %s" in sql for sql in chamadas_sql))

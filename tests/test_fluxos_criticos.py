@@ -6,8 +6,8 @@ from flask import Flask
 from flask_jwt_extended import JWTManager, create_access_token
 
 from controllers import usuarios_controller
-from models import aula_alunos_model, usuario_model
-from routes.aula_alunos_routes import aula_alunos_bp
+from models import turmas_aluno_model, usuario_model
+from routes.turmas_aluno_routes import turmas_aluno_bp
 from routes.usuarios_routes import usuarios_bp
 from services.dashboard_service import DashboardService
 from services import frequencias_service
@@ -125,19 +125,23 @@ class UsuarioModelTest(unittest.TestCase):
         )
 
 
-class AulaAlunoModelTest(unittest.TestCase):
-    @patch("models.aula_alunos_model.get_connection")
+class TurmaAlunoModelTest(unittest.TestCase):
+    @patch("models.turmas_aluno_model.get_connection")
     def test_consulta_filtra_aluno_e_entrega_contrato_do_controller(self, conectar):
         cursor = MagicMock()
         cursor.fetchall.return_value = [{
             "id": 1,
-            "aula_id": 2,
-            "nome": "Pilates",
-            "horario_inicio": "09:00",
-            "horario_fim": "10:00",
-            "data_aula": date(2026, 9, 30),
-            "dia_semana": "quarta-feira",
-            "frequencia": "semanal",
+            "turma_id": 2,
+            "aluno_id": 3,
+            "turma_nome": "Pilates",
+            "horario_inicio": "09:00:00",
+            "horario_fim": "10:00:00",
+            "tipo_recorrencia": "semanal",
+            "dias_semana": [2],
+            "dia_mes": None,
+            "data_inicio": date(2026, 9, 30),
+            "data_fim": None,
+            "ativo": True,
             "created_at": datetime(2026, 9, 30),
         }]
         contexto = MagicMock()
@@ -146,60 +150,51 @@ class AulaAlunoModelTest(unittest.TestCase):
         conexao.cursor.return_value = contexto
         conectar.return_value = conexao
 
-        resultado = aula_alunos_model.AulaAlunosModel.obter_aulas_por_aluno(3)
-        self.assertEqual(resultado[0]["nome"], "Pilates")
-        self.assertIn("a.data_aula", cursor.execute.call_args.args[0])
-        self.assertIn("WHERE aa.aluno_id = %s", cursor.execute.call_args.args[0])
+        resultado = turmas_aluno_model.TurmasAlunoModel.obter_turmas_por_aluno(3)
+        self.assertEqual(resultado[0]["turma_nome"], "Pilates")
+        self.assertIn("WHERE ta.aluno_id = %s", cursor.execute.call_args.args[0])
         self.assertEqual(cursor.execute.call_args.args[1], (3,))
 
 
-class AulaAlunoRotaTest(unittest.TestCase):
+class TurmaAlunoRotaTest(unittest.TestCase):
     def setUp(self):
         self.app = Flask(__name__)
         self.app.config["JWT_SECRET_KEY"] = "test-only-key-with-at-least-32-characters"
         JWTManager(self.app)
-        self.app.register_blueprint(aula_alunos_bp)
+        self.app.register_blueprint(turmas_aluno_bp)
         self.client = self.app.test_client()
         with self.app.app_context():
             token = create_access_token(identity="1")
         self.headers = {"Authorization": "Bearer " + token}
 
-    @patch.object(aula_alunos_model.AulaAlunosModel, "obter_aulas_por_aluno")
-    def test_endpoint_entrega_aulas_do_aluno(self, buscar):
+    @patch.object(turmas_aluno_model.TurmasAlunoModel, "obter_turmas_por_aluno")
+    def test_endpoint_entrega_turmas_do_aluno(self, buscar):
         buscar.return_value = [{
             "id": 1,
-            "aula_id": 2,
-            "nome": "Pilates",
+            "turma_id": 2,
+            "aluno_id": 3,
+            "turma_nome": "Pilates",
             "horario_inicio": "09:00",
             "horario_fim": "10:00",
-            "data_aula": date(2026, 9, 30),
-            "dia_semana": "quarta-feira",
-            "frequencia": "semanal",
-            "created_at": datetime(2026, 9, 30),
+            "data_inicio": "2026-09-30",
+            "dias_semana": [2],
+            "tipo_recorrencia": "semanal",
         }]
-        resposta = self.client.get("/alunos/3/aulas", headers=self.headers)
+        resposta = self.client.get("/alunos/3/turmas", headers=self.headers)
         self.assertEqual(resposta.status_code, 200)
-        self.assertEqual(resposta.get_json()["dados"][0]["nome"], "Pilates")
-        self.assertEqual(resposta.get_json()["dados"][0]["data_aula"], "2026-09-30")
+        self.assertEqual(resposta.get_json()["dados"][0]["turma_nome"], "Pilates")
         buscar.assert_called_once_with(3)
 
 
 class DashboardServiceTest(unittest.TestCase):
     @patch("services.dashboard_service.datetime")
-    @patch("services.dashboard_service.get_connection")
-    def test_aulas_do_dia_usam_data_exata(self, conectar, data_hora):
+    @patch.object(turmas_aluno_model.TurmasAlunoModel, "resolver_agenda_por_data")
+    def test_aulas_do_dia_usam_data_exata(self, mock_agenda, data_hora):
         data_hora.now.return_value = datetime(2026, 9, 30, 12, 0)
-        cursor = MagicMock()
-        cursor.fetchall.return_value = []
-        contexto = MagicMock()
-        contexto.__enter__.return_value = cursor
-        conexao = MagicMock()
-        conexao.cursor.return_value = contexto
-        conectar.return_value = conexao
+        mock_agenda.return_value = []
 
         DashboardService.get_proximas_aulas()
-        self.assertIn("data_aula = %s", cursor.execute.call_args.args[0])
-        self.assertEqual(cursor.execute.call_args.args[1], (date(2026, 9, 30),))
+        mock_agenda.assert_called_once_with(date(2026, 9, 30))
 
     @patch("services.dashboard_service.datetime")
     @patch("services.dashboard_service.get_connection")
@@ -230,7 +225,7 @@ class FrequenciaServiceTest(unittest.TestCase):
     def test_criacao_retorna_contrato_completo(self, verificar, inserir):
         inserir.return_value = {
             "id": 8,
-            "aula_id": 14,
+            "turma_id": 14,
             "aluno_id": 3,
             "presente": True,
             "data_presenca": date(2026, 10, 1),
@@ -241,7 +236,7 @@ class FrequenciaServiceTest(unittest.TestCase):
         )
 
         self.assertEqual(resultado["id"], 8)
-        self.assertEqual(resultado["aula_id"], 14)
+        self.assertEqual(resultado["turma_id"], 14)
         self.assertEqual(resultado["aluno_id"], 3)
         self.assertTrue(resultado["presente"])
         self.assertEqual(resultado["data_presenca"], "2026-10-01")
