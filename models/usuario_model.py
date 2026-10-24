@@ -1,3 +1,4 @@
+
 from config.database import get_connection
 import bcrypt
 
@@ -26,7 +27,7 @@ class UsuarioModel:
             with connection.cursor() as cursor:
                 cursor.execute(
                     "SELECT id, nome, email, ativo FROM usuarios WHERE nome = %s",
-                    (nome,),
+                    (nome,)
                 )
                 return cursor.fetchone()
         finally:
@@ -53,12 +54,12 @@ class UsuarioModel:
                 if senha_hash:
                     cursor.execute(
                         "UPDATE usuarios SET nome = %s, email = %s, senha = %s WHERE id = %s",
-                        (nome, email, senha_hash, id),
+                        (nome, email, senha_hash, id)
                     )
                 else:
                     cursor.execute(
                         "UPDATE usuarios SET nome = %s, email = %s WHERE id = %s",
-                        (nome, email, id),
+                        (nome, email, id)
                     )
                 connection.commit()
                 return cursor.rowcount > 0
@@ -83,12 +84,17 @@ class UsuarioModel:
             with connection.cursor() as cursor:
                 cursor.execute(
                     "SELECT id, nome, email, ativo FROM usuarios WHERE email = %s",
-                    (email,),
+                    (email,)
                 )
                 usuario = cursor.fetchone()
                 if not usuario:
                     return None
-                return {"id": usuario["id"], "nome": usuario["nome"], "email": usuario["email"], "ativo": usuario.get("ativo", True)}
+                return {
+                    "id": usuario["id"],
+                    "nome": usuario["nome"],
+                    "email": usuario["email"],
+                    "ativo": usuario.get("ativo", True)
+                }
         finally:
             connection.close()
 
@@ -115,54 +121,149 @@ class UsuarioModel:
                 if not bcrypt.checkpw(senha.encode("utf-8"), senha_hash):
                     return None
 
-                return {"id": usuario["id"], "nome": usuario["nome"], "email": usuario["email"]}
+                return {
+                    "id": usuario["id"],
+                    "nome": usuario["nome"],
+                    "email": usuario["email"]
+                }
         finally:
             connection.close()
 
     @staticmethod
     def salvar_codigo_recuperacao(email, codigo):
         connection = get_connection()
-
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE usuarios SET codigo_recuperacao = %s, codigo_expiracao = NOW() + INTERVAL '15 minutes' WHERE email = %s AND ativo = true",
-                    (codigo, email),
+                    "SELECT id FROM usuarios WHERE email = %s AND ativo = true FOR UPDATE",
+                    (email,)
                 )
+                usuario = cursor.fetchone()
+
+                if not usuario:
+                    connection.rollback()
+                    return False
+
+                usuario_id = usuario["id"]
+
+                cursor.execute(
+                    "UPDATE recuperacao_senha SET usado = true WHERE usuario_id = %s AND usado = false",
+                    (usuario_id,)
+                )
+
+                cursor.execute(
+                    "INSERT INTO recuperacao_senha (usuario_id, codigo, usado, data_criacao) VALUES (%s, %s, false, NOW())",
+                    (usuario_id, codigo)
+                )
+
                 connection.commit()
-                return cursor.rowcount > 0
+                return True
+        except Exception:
+            connection.rollback()
+            raise
         finally:
             connection.close()
 
     @staticmethod
     def validar_codigo_recuperacao(email, codigo):
         connection = get_connection()
-
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email FROM usuarios WHERE email = %s AND codigo_recuperacao = %s AND codigo_expiracao > NOW() AND ativo = true",
-                    (email, codigo),
+                    """
+                    SELECT u.id, u.nome, u.email, r.id AS recuperacao_id
+                    FROM usuarios u
+                    JOIN recuperacao_senha r ON r.usuario_id = u.id
+                    WHERE u.email = %s
+                    AND u.ativo = true
+                    AND r.codigo = %s
+                    AND r.usado = false
+                    AND r.data_criacao > NOW() - INTERVAL '5 minutes'
+                    AND r.id = (
+                        SELECT MAX(r2.id)
+                        FROM recuperacao_senha r2
+                        WHERE r2.usuario_id = u.id
+                    )
+                    LIMIT 1
+                    """,
+                    (email, codigo)
                 )
                 usuario = cursor.fetchone()
+
                 if not usuario:
                     return None
 
-                return {"id": usuario["id"], "nome": usuario["nome"], "email": usuario["email"]}
+                return {
+                    "id": usuario["id"],
+                    "nome": usuario["nome"],
+                    "email": usuario["email"],
+                    "recuperacao_id": usuario["recuperacao_id"]
+                }
         finally:
             connection.close()
 
     @staticmethod
-    def alterar_senha(id, senha_hash):
+    def senha_igual_atual(usuario_id, nova_senha):
         connection = get_connection()
-
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE usuarios SET senha = %s, codigo_recuperacao = NULL, codigo_expiracao = NULL WHERE id = %s",
-                    (senha_hash, id),
+                    "SELECT senha FROM usuarios WHERE id = %s",
+                    (usuario_id,)
                 )
+                usuario = cursor.fetchone()
+
+                if not usuario:
+                    return False
+
+                senha_hash = usuario["senha"]
+                if isinstance(senha_hash, str):
+                    senha_hash = senha_hash.encode("utf-8")
+
+                return bcrypt.checkpw(nova_senha.encode("utf-8"), senha_hash)
+        finally:
+            connection.close()
+
+    @staticmethod
+    def alterar_senha(id, senha_hash, recuperacao_id):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT id FROM recuperacao_senha
+                    WHERE id = %s
+                    AND usuario_id = %s
+                    AND usado = false
+                    AND data_criacao > NOW() - INTERVAL '5 minutes'
+                    FOR UPDATE
+                    """,
+                    (recuperacao_id, id)
+                )
+                recuperacao = cursor.fetchone()
+
+                if not recuperacao:
+                    connection.rollback()
+                    return False
+
+                cursor.execute(
+                    "UPDATE usuarios SET senha = %s WHERE id = %s AND ativo = true",
+                    (senha_hash, id)
+                )
+
+                if cursor.rowcount == 0:
+                    connection.rollback()
+                    return False
+
+                cursor.execute(
+                    "UPDATE recuperacao_senha SET usado = true WHERE id = %s",
+                    (recuperacao_id,)
+                )
+
                 connection.commit()
-                return cursor.rowcount > 0
+                return True
+        except Exception:
+            connection.rollback()
+            raise
         finally:
             connection.close()

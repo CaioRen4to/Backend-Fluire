@@ -1,3 +1,4 @@
+
 from flask import request, jsonify, current_app
 from flask_jwt_extended import create_access_token, get_jwt_identity
 from models.usuario_model import UsuarioModel
@@ -10,14 +11,13 @@ def usuario_logado_pode_alterar(usuario_id):
     identidade = get_jwt_identity()
     return str(identidade).isdigit() and int(identidade) == usuario_id
 
-# Validado no postman
+
 def criar_usuario_controller():
     dados = request.json
     nome = dados.get("nome")
     email = dados.get("email")
     senha = dados.get("senha")
 
-    # validações
     if not nome:
         return jsonify({
             "erro": "Nome obrigatório"
@@ -33,7 +33,6 @@ def criar_usuario_controller():
             "erro": "Senha obrigatória"
         }), 400
 
-    # Verificar se email já existe
     usuario_existente = UsuarioModel.buscar_usuario_email(email)
     if usuario_existente:
         return jsonify({
@@ -54,7 +53,7 @@ def criar_usuario_controller():
             "erro": f"Erro ao criar usuário: {str(e)}"
         }), 500
 
-# Validado no postman
+
 def buscar_usuario_nome_controller(nome):
     try:
         usuario = UsuarioModel.buscar_usuario_nome(nome)
@@ -71,14 +70,13 @@ def buscar_usuario_nome_controller(nome):
             "erro": str(e)
         }), 500
 
-# Validado no postman
+
 def buscar_todos_usuarios_controller():
     incluir_inativos = request.args.get("incluir_inativos", "0") in ("1", "true", "True")
     usuario = UsuarioModel.buscar_todos_usuarios(incluir_inativos=incluir_inativos)
     return jsonify(usuario), 200
 
 
-# Validado no postman
 def atualizar_usuario_controller(id):
     if not usuario_logado_pode_alterar(id):
         return jsonify({"erro": "Você não pode alterar outro usuário"}), 403
@@ -123,7 +121,7 @@ def atualizar_usuario_controller(id):
             "erro": erro_str
         }), 400
 
-# Validado no postman
+
 def deletar_usuario_controller(id):
     if not usuario_logado_pode_alterar(id):
         return jsonify({"erro": "Você não pode excluir outro usuário"}), 403
@@ -142,8 +140,8 @@ def deletar_usuario_controller(id):
         return jsonify({
             "erro": str(e)
         }), 400
-        
-# Validado no postman
+
+
 def login_usuario_controller():
     try:
         dados = request.json
@@ -173,7 +171,7 @@ def login_usuario_controller():
                 "erro": "Este usuário foi desativado. Entre em contato com a administração."
             }), 403
 
-        token = create_access_token(identity=str(usuario["id"])) 
+        token = create_access_token(identity=str(usuario["id"]))
 
         return jsonify({
             "mensagem": "Login realizado com sucesso",
@@ -191,7 +189,6 @@ def login_usuario_controller():
         }), 500
 
 
-#recuperar senha
 def recuperar_senha_controller():
     try:
         dados = request.json
@@ -210,24 +207,30 @@ def recuperar_senha_controller():
             }), 200
 
         codigo_recuperacao = str(secrets.randbelow(900000) + 100000)
-        
-        # Salvar codigo no banco de dados
-        UsuarioModel.salvar_codigo_recuperacao(email, codigo_recuperacao)
-        
-        # Enviar email com codigo de recuperação
+
+        sucesso = UsuarioModel.salvar_codigo_recuperacao(email, codigo_recuperacao)
+
+        if not sucesso:
+            return jsonify({
+                "erro": "Não foi possível gerar o código de recuperação"
+            }), 500
+
         msg = Message("Código de Recuperação de Senha", recipients=[email])
-           
-        msg.body = f"Olá {usuario['nome']},\n\nSeu código de recuperação de senha é: {codigo_recuperacao}\n\nEste código expira em 15 minutos.\n\nSe você não solicitou a recuperação de senha, ignore este email."
-        
+
+        msg.body = f"Olá {usuario['nome']},\n\nSeu código de recuperação de senha é: {codigo_recuperacao}\n\nEste código expira em 5 minutos.\n\nSe você não solicitou a recuperação de senha, ignore este email."
+
         current_app.extensions['mail'].send(msg)
-        
+
         return jsonify({
             "mensagem": "Código de recuperação enviado para o email"
         }), 200
-        
+
     except Exception:
         current_app.logger.exception("Erro ao recuperar senha")
-        return jsonify({"erro": "Não foi possível enviar o código"}), 500
+        return jsonify({
+            "erro": "Não foi possível enviar o código"
+        }), 500
+
 
 def validar_codigo_alterar_senha_controller():
     try:
@@ -241,15 +244,25 @@ def validar_codigo_alterar_senha_controller():
                 "erro": "Email, código e nova senha são obrigatórios"
             }), 400
 
-        usuario = UsuarioModel.validar_codigo_recuperacao(email, codigo)
+        usuario = UsuarioModel.validar_codigo_recuperacao(email, str(codigo))
 
         if not usuario:
             return jsonify({
                 "erro": "Código inválido ou expirado"
             }), 400
 
+        if UsuarioModel.senha_igual_atual(usuario["id"], nova_senha):
+            return jsonify({
+                "erro": "A nova senha não pode ser igual à senha atual"
+            }), 400
+
         senha_hash = bcrypt.hashpw(nova_senha.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-        sucesso = UsuarioModel.alterar_senha(usuario["id"], senha_hash)
+
+        sucesso = UsuarioModel.alterar_senha(
+            usuario["id"],
+            senha_hash,
+            usuario["recuperacao_id"]
+        )
 
         if sucesso:
             return jsonify({
@@ -257,9 +270,11 @@ def validar_codigo_alterar_senha_controller():
             }), 200
         else:
             return jsonify({
-                "erro": "Erro ao alterar senha"
-            }), 500
+                "erro": "Código inválido ou expirado"
+            }), 400
 
     except Exception:
         current_app.logger.exception("Erro ao alterar senha")
-        return jsonify({"erro": "Não foi possível alterar a senha"}), 500
+        return jsonify({
+            "erro": "Não foi possível alterar a senha"
+        }), 500
