@@ -1,19 +1,23 @@
+# pyrefly: ignore[missing-import]
 from flask import Flask
+# pyrefly: ignore[missing-import]
 from flask_cors import CORS
+# pyrefly: ignore[missing-import]
 from dotenv import load_dotenv
+# pyrefly: ignore[missing-import]
 from flask_mail import Mail
 from extensions.jwt_config import init_jwt
 from extensions.limiter_config import init_limiter
 from config.settings import Config
 from config.json_provider import FluireJSONProvider
-from routes.aulas_routes import *
 from routes.financeiro_routes import financeiros_bp
 from routes.alunos_routes import *
 from routes.frequencias_routes import frequencias_bp
 from routes.usuarios_routes import usuarios_bp
 from routes.dashboard_routes import dashboard_bp
-from routes.aula_alunos_routes import aula_alunos_bp
 from routes.auditoria_routes import auditoria_bp
+from routes.turmas_routes import turmas_bp
+from routes.turmas_aluno_routes import turmas_aluno_bp
 import os
 
 
@@ -54,8 +58,8 @@ def health():
 
 
 app.register_blueprint(alunos_bp)
-app.register_blueprint(aulas_bp)
-app.register_blueprint(aula_alunos_bp)
+app.register_blueprint(turmas_bp)
+app.register_blueprint(turmas_aluno_bp)
 app.register_blueprint(usuarios_bp)
 app.register_blueprint(frequencias_bp)
 app.register_blueprint(financeiros_bp)

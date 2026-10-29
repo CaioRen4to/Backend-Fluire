@@ -97,7 +97,7 @@ class AlunosModel:
                 cursor.execute("DELETE FROM public.aluno_planos WHERE aluno_id = %s", (id,))
 
                 # 4. Remove vínculos de turmas e registros de frequência
-                cursor.execute("DELETE FROM public.aula_alunos WHERE aluno_id = %s", (id,))
+                cursor.execute("DELETE FROM public.turmas_aluno WHERE aluno_id = %s", (id,))
                 cursor.execute("DELETE FROM public.frequencias WHERE aluno_id = %s", (id,))
 
                 # 5. Exclusão definitiva: remove o aluno totalmente do banco de dados

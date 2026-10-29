@@ -1,6 +1,7 @@
 from config.database import get_connection
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
+from models.turmas_aluno_model import TurmasAlunoModel
 
 
 class DashboardService:
@@ -9,17 +10,20 @@ class DashboardService:
     def get_dashboard():
         try:
             proximas_aulas = DashboardService.get_proximas_aulas()
+            total_turmas = DashboardService.get_total_aulas()
             return {
                 "success": True,
                 "data": {
                     "alunos_presentes": DashboardService.get_total_alunos(),
                     "aulas_hoje": len(proximas_aulas),
+                    "turmas_hoje": len(proximas_aulas),
                     "em_andamento": min(len(proximas_aulas), 1),
                     "frequencias_media": DashboardService.get_media_frequencias(),
                     "semana_frequencias": DashboardService.get_semana_frequencias(),
                     "today_classes": proximas_aulas,
                     "total_alunos": DashboardService.get_total_alunos(),
-                    "total_aulas": DashboardService.get_total_aulas(),
+                    "total_aulas": total_turmas,
+                    "total_turmas": total_turmas,
                     "total_alunos_com_falta": DashboardService.get_total_alunos_com_falta(),
                 }
             }
@@ -28,27 +32,23 @@ class DashboardService:
 
     @staticmethod
     def get_proximas_aulas():
-        connection = get_connection()
-        try:
-            with connection.cursor() as cursor:
-                hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
-                cursor.execute(
-                    "SELECT * FROM aulas WHERE data_aula = %s ORDER BY horario_inicio ASC LIMIT 5",
-                    (hoje,)
-                )
-                return [
-                    {
-                        "title": aula.get("nome", "Aula"),
-                        "teacher": f"Professor #{aula.get('usuario_id', '')}",
-                        "time": f"{aula.get('horario_inicio', '')} - {aula.get('horario_fim', '')}",
-                        "date": str(aula.get("data_aula", "")),
-                        "students": "0 alunos",
-                        "status": "ativa",
-                    }
-                    for aula in cursor.fetchall()
-                ]
-        finally:
-            connection.close()
+        hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+        agenda_turmas = TurmasAlunoModel.resolver_agenda_por_data(hoje) or []
+        return [
+            {
+                "id": t.get("id"),
+                "turma_id": t.get("id"),
+                "title": t.get("nome", "Turma"),
+                "teacher": f"Professor #{t.get('usuario_id', '')}",
+                "time": f"{t.get('horario_inicio', '')} - {t.get('horario_fim', '')}",
+                "date": str(t.get("data", hoje)),
+                "students": f"{t.get('vagas_ocupadas', 0)}/{t.get('capacidade_maxima', 7)} alunos",
+                "vagas_ocupadas": t.get("vagas_ocupadas", 0),
+                "vagas_disponiveis": t.get("vagas_disponiveis", 7),
+                "status": "lotada" if t.get("lotada") else "ativa",
+            }
+            for t in agenda_turmas[:5]
+        ]
 
     @staticmethod
     def get_media_frequencias():
@@ -73,7 +73,6 @@ class DashboardService:
                 hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
                 inicio_semana = hoje - timedelta(days=hoje.weekday())
                 fim_semana = inicio_semana + timedelta(days=7)
-                # Normaliza EXTRACT(DOW) para 1=Segunda ... 7=Domingo.
                 cursor.execute("""
                     SELECT ((EXTRACT(DOW FROM data_presenca)::int + 6) % 7) + 1 as dia,
                            COUNT(*) as total
@@ -113,7 +112,7 @@ class DashboardService:
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT COUNT(*) as total FROM aulas")
+                cursor.execute("SELECT COUNT(*) as total FROM public.turmas WHERE ativo = TRUE")
                 row = cursor.fetchone()
                 return row.get('total', 0) if row else 0
         finally:
