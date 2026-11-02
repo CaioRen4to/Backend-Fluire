@@ -10,12 +10,6 @@ from models.turmas_aluno_model import (
     CapacidadeTurmaExcedidaError,
     MatriculaDuplicadaTurmaError,
     ReagendamentoError,
-    ReservaReagendamentoNaoEncontradaError,
-    ReservaReagendamentoInativaError,
-    TokenAlunoIncompativelError,
-    PrazoReagendamentoExpiradoError,
-    ReagendamentoJaRealizadoError,
-    TurmaIncompativelReagendamentoError,
     aluno_programado_na_data,
     _formatar_resumo_aula,
 )
@@ -38,7 +32,7 @@ def _normalizar_telefone_whatsapp(telefone_raw):
 
 def _notificar_confirmacao_n8n(resultado):
     """
-    Envia notificação de confirmação de reagendamento ao aluno via webhook do n8n,
+    envia notificação de confirmação de reagendamento ao aluno via webhook do n8n,
     seguindo o padrão de payload do projeto, sem interromper o fluxo caso o webhook
     não esteja configurado ou indisponível.
     """
@@ -436,3 +430,93 @@ def gerar_link_reagendamento_automacao_controller():
     except Exception:
         current_app.logger.exception("Erro ao gerar link de reagendamento para o n8n.")
         return jsonify({"erro": "Não foi possível gerar o link de reagendamento."}), 500
+
+
+def _registrar_resultado_notificacao_automacao(status_padrao):
+    try:
+        dados = request.get_json(silent=True)
+        if not isinstance(dados, dict):
+            return jsonify({"erro": "Envie um objeto JSON."}), 400
+
+        turma_aluno_id = dados.get("turma_aluno_id")
+        data_raw = dados.get("data") if dados.get("data") is not None else dados.get("data_aula")
+        aluno_id = dados.get("aluno_id")
+        token_raw = dados.get("token")
+
+        if token_raw is not None:
+            if not isinstance(token_raw, str) or not token_raw.strip():
+                return jsonify({"erro": "token inválido."}), 400
+            payload_tok = TokenReagendamentoService.validar_token(token_raw.strip())
+            if not payload_tok:
+                return jsonify({"erro": "Token inválido ou expirado."}), 400
+            data_tok, _, _ = TokenReagendamentoService.extrair_referencia_original(payload_tok)
+            if turma_aluno_id is None:
+                turma_aluno_id = payload_tok["turma_aluno_id"]
+            elif type(turma_aluno_id) is not int or turma_aluno_id != payload_tok["turma_aluno_id"]:
+                return jsonify({"erro": "turma_aluno_id incompatível com o token informado."}), 400
+
+            if aluno_id is None:
+                aluno_id = payload_tok["aluno_id"]
+            elif type(aluno_id) is not int or aluno_id != payload_tok["aluno_id"]:
+                return jsonify({"erro": "aluno_id incompatível com o token informado."}), 400
+
+            if data_raw is None:
+                data_raw = data_tok.isoformat()
+            elif normalizar_data(data_raw, "data", obrigatorio=True) != data_tok:
+                return jsonify({"erro": "data incompatível com o token informado."}), 400
+
+        if type(turma_aluno_id) is not int or turma_aluno_id <= 0:
+            return jsonify({"erro": "turma_aluno_id inválido."}), 400
+
+        data_aula = normalizar_data(data_raw, "data", obrigatorio=True)
+
+        if aluno_id is not None and (type(aluno_id) is not int or aluno_id <= 0):
+            return jsonify({"erro": "aluno_id inválido."}), 400
+
+        message_id = dados.get("message_id")
+        if message_id is not None:
+            if not isinstance(message_id, str) or not message_id.strip() or len(message_id.strip()) > 255:
+                return jsonify({"erro": "message_id inválido."}), 400
+
+        execution_id = dados.get("execution_id")
+        if execution_id is not None:
+            if not isinstance(execution_id, str) or not execution_id.strip() or len(execution_id.strip()) > 255:
+                return jsonify({"erro": "execution_id inválido."}), 400
+
+        erro_msg = None
+        if status_padrao == "falha":
+            erro_msg = (
+                dados.get("erro")
+                if dados.get("erro") is not None
+                else (dados.get("motivo") if dados.get("motivo") is not None else dados.get("detalhe"))
+            )
+            if erro_msg is not None and (not isinstance(erro_msg, str) or not erro_msg.strip()):
+                return jsonify({"erro": "erro inválido."}), 400
+
+        resultado = TurmasAlunoModel.registrar_resultado_notificacao_reagendamento(
+            turma_aluno_id=turma_aluno_id,
+            data_aula=data_aula,
+            status=status_padrao,
+            aluno_id=aluno_id,
+            message_id=message_id,
+            execution_id=execution_id,
+            erro=erro_msg,
+        )
+        return jsonify(resultado), 201
+
+    except ValueError as e:
+        return jsonify({"erro": str(e)}), 400
+    except ReagendamentoError as e:
+        return jsonify({"erro": str(e)}), e.status_code
+    except Exception:
+        current_app.logger.exception("Erro ao registrar resultado de notificação de reagendamento.")
+        return jsonify({"erro": "Não foi possível registrar o resultado da notificação."}), 500
+
+
+def registrar_envio_reagendamento_automacao_controller():
+    return _registrar_resultado_notificacao_automacao("enviado")
+
+
+def registrar_falha_reagendamento_automacao_controller():
+    return _registrar_resultado_notificacao_automacao("falha")
+

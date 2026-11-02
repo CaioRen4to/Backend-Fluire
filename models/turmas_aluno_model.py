@@ -61,6 +61,10 @@ class TurmaIncompativelReagendamentoError(ReagendamentoError):
     status_code = 400
 
 
+class NotificacaoReagendamentoJaEnviadaError(ReagendamentoError):
+    status_code = 409
+
+
 def aluno_programado_na_data(vinculo, data_alvo):
     if not vinculo.get("ativo", True):
         return False
@@ -244,24 +248,42 @@ class TurmasAlunoModel:
                     f"Capacidade máxima da turma ({capacidade} alunos) atingida para a data {data_alvo}"
                 )
         elif tipo_novo == "semanal":
-            dias_alvo = novo_vinculo.get("dias_semana") or [novo_vinculo["data_inicio"].weekday()]
+            data_ini_novo = normalizar_data(novo_vinculo.get("data_inicio"), obrigatorio=False) or date.today()
+            data_fim_novo = normalizar_data(novo_vinculo.get("data_fim"), obrigatorio=False)
+            dias_alvo = novo_vinculo.get("dias_semana") or [data_ini_novo.weekday()]
             for dia in dias_alvo:
-                ocupados = 0
+                dia_int = int(dia)
+                offset = (dia_int - data_ini_novo.weekday()) % 7
+                primeira_data_dia = data_ini_novo + timedelta(days=offset)
+                datas_verificar = []
+                if data_fim_novo is None or primeira_data_dia <= data_fim_novo:
+                    datas_verificar.append(primeira_data_dia)
                 for v in existentes:
                     if not v.get("ativo", True):
                         continue
-                    t_v = (v.get("tipo_recorrencia") or "semanal").lower()
-                    if t_v == "diaria":
-                        ocupados += 1
-                    elif t_v == "semanal":
-                        d_v = v.get("dias_semana")
-                        if d_v and dia in d_v:
-                            ocupados += 1
-                if ocupados >= capacidade:
-                    nome_dia = NOMES_DIAS_SEMANA[dia]
-                    raise CapacidadeTurmaExcedidaError(
-                        f"Capacidade máxima da turma ({capacidade} alunos) atingida para {nome_dia}"
+                    if (v.get("tipo_recorrencia") or "").lower() in ("pontual", "reposicao", "avulsa"):
+                        d_v = normalizar_data(v.get("data_inicio"), obrigatorio=False)
+                        if (
+                            d_v is not None
+                            and d_v.weekday() == dia_int
+                            and d_v >= primeira_data_dia
+                            and (data_fim_novo is None or d_v <= data_fim_novo)
+                            and d_v not in datas_verificar
+                        ):
+                            datas_verificar.append(d_v)
+                for data_verif in datas_verificar:
+                    ocupados = len(
+                        _filtrar_vinculos_ativos_na_data(
+                            existentes,
+                            data_verif,
+                            turma_id_padrao=turma["id"],
+                        )
                     )
+                    if ocupados >= capacidade:
+                        nome_dia = NOMES_DIAS_SEMANA[dia_int]
+                        raise CapacidadeTurmaExcedidaError(
+                            f"Capacidade máxima da turma ({capacidade} alunos) atingida para {nome_dia}"
+                        )
         else:
             fixos = sum(
                 1 for v in existentes
@@ -376,21 +398,31 @@ class TurmasAlunoModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
+                    "SELECT id, turma_id, aluno_id FROM public.turmas_aluno WHERE id = %s",
+                    (vinculo_id,),
+                )
+                referencia = cursor.fetchone()
+                if not referencia:
+                    return None
+
+                cursor.execute(
+                    """
+                    SELECT id, nome, capacidade_maxima, dias_semana, dia_mes
+                    FROM public.turmas
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (referencia["turma_id"],),
+                )
+                turma = cursor.fetchone()
+
+                cursor.execute(
                     "SELECT id, turma_id, aluno_id FROM public.turmas_aluno WHERE id = %s FOR UPDATE",
                     (vinculo_id,),
                 )
                 existente = cursor.fetchone()
                 if not existente:
                     return None
-
-                cursor.execute(
-                    """
-                    SELECT id, nome, capacidade_maxima, dias_semana, dia_mes
-                    FROM public.turmas WHERE id = %s
-                    """,
-                    (existente["turma_id"],),
-                )
-                turma = cursor.fetchone()
 
                 novo_vinculo = {
                     "turma_id": existente["turma_id"],
@@ -1173,6 +1205,13 @@ class TurmasAlunoModel:
                            t.data_fim AS turma_data_fim,
                            t.created_at AS turma_created_at,
                            al.nome AS aluno_nome, al.telefone,
+                           ARRAY(
+                               SELECT au.titulo
+                               FROM public.auditoria au
+                               WHERE au.entidade = 'notificacao_reagendamento'
+                                 AND au.acao = 'enviado'
+                                 AND au.entidade_id = ta.id
+                           ) AS datas_notificadas,
                            u.nome AS professor_nome
                     FROM public.turmas_aluno ta
                     INNER JOIN public.turmas t ON ta.turma_id = t.id
@@ -1206,6 +1245,12 @@ class TurmasAlunoModel:
             if not reg.get("ativo", True):
                 continue
 
+            datas_notificadas = {
+                normalizar_data(d, obrigatorio=False)
+                for d in (reg.get("datas_notificadas") or [])
+                if d is not None
+            }
+
             turma_dict = {
                 "ativo": True,
                 "tipo_recorrencia": reg.get("turma_tipo_recorrencia") or "semanal",
@@ -1219,6 +1264,8 @@ class TurmasAlunoModel:
             tipo_reg = (reg.get("tipo_recorrencia") or "semanal").lower()
 
             for data_alvo in datas_candidatas:
+                if data_alvo in datas_notificadas:
+                    continue
                 if not turma_ocorre_na_data(turma_dict, data_alvo):
                     continue
                 if not aluno_programado_na_data(reg, data_alvo):
@@ -1295,3 +1342,178 @@ class TurmasAlunoModel:
             "total": len(elegiveis),
             "agendamentos": elegiveis,
         }
+
+    @staticmethod
+    def registrar_resultado_notificacao_reagendamento(
+        turma_aluno_id,
+        data_aula,
+        status,
+        aluno_id=None,
+        message_id=None,
+        execution_id=None,
+        erro=None,
+    ):
+        if type(turma_aluno_id) is not int or turma_aluno_id <= 0:
+            raise ValueError("turma_aluno_id inválido.")
+
+        data_alvo = normalizar_data(data_aula, "data", obrigatorio=True)
+        status_norm = str(status or "").strip().lower()
+        if status_norm not in ("enviado", "falha"):
+            raise ValueError("status de notificação inválido.")
+
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(%s, %s)",
+                    (turma_aluno_id, data_alvo.toordinal()),
+                )
+
+                cursor.execute(
+                    """
+                    SELECT ta.id, ta.turma_id, ta.aluno_id, ta.tipo_recorrencia,
+                           ta.dias_semana, ta.dia_mes, ta.data_inicio, ta.data_fim, ta.ativo,
+                           ta.created_at, ta.updated_at, ta.updated_by,
+                           t.ativo AS turma_ativa, t.tipo_recorrencia AS turma_tipo_recorrencia,
+                           t.dias_semana AS turma_dias_semana, t.dia_mes AS turma_dia_mes,
+                           t.data_inicio AS turma_data_inicio, t.data_fim AS turma_data_fim,
+                           ARRAY(
+                               SELECT ex.data_inicio
+                               FROM public.turmas_aluno ex
+                               WHERE ex.turma_id = ta.turma_id
+                                 AND ex.aluno_id = ta.aluno_id
+                                 AND ex.ativo = FALSE
+                                 AND ex.tipo_recorrencia = 'reposicao'
+                                 AND ex.data_inicio = ex.data_fim
+                           ) AS datas_reagendadas
+                    FROM public.turmas_aluno ta
+                    INNER JOIN public.turmas t ON ta.turma_id = t.id
+                    WHERE ta.id = %s
+                    FOR UPDATE OF ta
+                    """,
+                    (turma_aluno_id,),
+                )
+                vinculo = cursor.fetchone()
+                if not vinculo:
+                    raise ReservaReagendamentoNaoEncontradaError("Agendamento não encontrado.")
+
+                if aluno_id is not None:
+                    if type(aluno_id) is not int or aluno_id != int(vinculo["aluno_id"]):
+                        raise TokenAlunoIncompativelError("O aluno_id informado não corresponde ao agendamento.")
+
+                if not vinculo.get("ativo", True) or not vinculo.get("turma_ativa", True):
+                    raise ReagendamentoJaRealizadoError(
+                        "Esta ocorrência de aula já foi reagendada ou não está mais ativa."
+                    )
+
+                tipo_v = (vinculo.get("tipo_recorrencia") or "semanal").lower()
+                datas_reagendadas = {
+                    normalizar_data(d, obrigatorio=False)
+                    for d in (vinculo.get("datas_reagendadas") or [])
+                    if d is not None
+                }
+                if tipo_v in TIPOS_RECORRENCIA_FIXA_ALUNO and data_alvo in datas_reagendadas:
+                    raise ReagendamentoJaRealizadoError(
+                        "Esta ocorrência de aula já foi reagendada e não pode ser notificada."
+                    )
+
+                if (
+                    tipo_v in ("pontual", "reposicao", "avulsa")
+                    and normalizar_data(vinculo.get("data_inicio"), obrigatorio=False) != data_alvo
+                    and vinculo.get("updated_by") is None
+                    and vinculo.get("updated_at") is not None
+                    and str(vinculo.get("updated_at")) != str(vinculo.get("created_at"))
+                ):
+                    raise ReagendamentoJaRealizadoError(
+                        "Esta ocorrência de aula já foi reagendada e não pode ser notificada."
+                    )
+
+                turma_info = {
+                    "ativo": vinculo.get("turma_ativa", True),
+                    "tipo_recorrencia": vinculo.get("turma_tipo_recorrencia") or "semanal",
+                    "dias_semana": vinculo.get("turma_dias_semana"),
+                    "dia_mes": vinculo.get("turma_dia_mes"),
+                    "data_inicio": vinculo.get("turma_data_inicio"),
+                    "data_fim": vinculo.get("turma_data_fim"),
+                }
+
+                if not aluno_programado_na_data(vinculo, data_alvo) or not turma_ocorre_na_data(turma_info, data_alvo):
+                    raise TurmaIncompativelReagendamentoError(
+                        "O aluno não possui aula programada nesta turma para a data informada."
+                    )
+
+                data_iso = data_alvo.isoformat()
+                cursor.execute(
+                    """
+                    SELECT id, acao, entidade_id, titulo, subtitulo, usuario_id, usuario_nome, criado_em
+                    FROM public.auditoria
+                    WHERE entidade = 'notificacao_reagendamento'
+                      AND entidade_id = %s
+                      AND titulo = %s
+                      AND acao = 'enviado'
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (turma_aluno_id, data_iso),
+                )
+                ja_enviado = cursor.fetchone()
+                if ja_enviado:
+                    raise NotificacaoReagendamentoJaEnviadaError(
+                        "A notificação para esta ocorrência de aula já foi enviada."
+                    )
+
+                if status_norm == "enviado":
+                    subtitulo_val = str(message_id).strip()[:255] if message_id else None
+                else:
+                    subtitulo_val = str(erro).strip()[:255] if erro else "Falha no envio da notificação"
+
+                usuario_nome_val = str(execution_id).strip()[:255] if execution_id else "n8n"
+
+                cursor.execute(
+                    """
+                    INSERT INTO public.auditoria
+                        (entidade, acao, entidade_id, titulo, subtitulo, usuario_id, usuario_nome, criado_em)
+                    VALUES
+                        ('notificacao_reagendamento', %s, %s, %s, %s, %s, %s, NOW())
+                    RETURNING id, entidade, acao, entidade_id, titulo, subtitulo, usuario_id, usuario_nome, criado_em
+                    """,
+                    (
+                        status_norm,
+                        turma_aluno_id,
+                        data_iso,
+                        subtitulo_val,
+                        int(vinculo["aluno_id"]),
+                        usuario_nome_val,
+                    ),
+                )
+                registro = cursor.fetchone() or {}
+                connection.commit()
+
+                criado_em_val = registro.get("criado_em")
+                criado_em_iso = (
+                    criado_em_val.isoformat()
+                    if hasattr(criado_em_val, "isoformat")
+                    else (str(criado_em_val) if criado_em_val is not None else None)
+                )
+
+                resultado = {
+                    "registrado": True,
+                    "notificacao_id": int(registro["id"]) if registro.get("id") is not None else None,
+                    "turma_aluno_id": turma_aluno_id,
+                    "turma_id": int(vinculo["turma_id"]),
+                    "aluno_id": int(vinculo["aluno_id"]),
+                    "data": data_iso,
+                    "status": status_norm,
+                    "execution_id": str(execution_id).strip() if execution_id else None,
+                    "criado_em": criado_em_iso,
+                }
+                if status_norm == "enviado":
+                    resultado["message_id"] = subtitulo_val
+                else:
+                    resultado["erro"] = subtitulo_val
+                return resultado
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()

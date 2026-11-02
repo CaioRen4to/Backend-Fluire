@@ -242,6 +242,114 @@ class _CursorStatefulFake:
             self.rowcount = len(rows)
             return
 
+        if sql_norm.startswith("SELECT pg_advisory_xact_lock"):
+            self._resultado_one = {"pg_advisory_xact_lock": None}
+            self.rowcount = 1
+            return
+
+        if "FROM public.auditoria WHERE entidade = 'notificacao_reagendamento' AND entidade_id = %s AND titulo = %s AND acao = 'enviado'" in sql_norm:
+            entidade_id = int(params[0])
+            titulo = str(params[1])
+            encontrados = [
+                copy.deepcopy(a)
+                for a in self.banco.work_auditoria
+                if a.get("entidade") == "notificacao_reagendamento"
+                and int(a.get("entidade_id")) == entidade_id
+                and str(a.get("titulo")) == titulo
+                and a.get("acao") == "enviado"
+            ]
+            self._resultado_one = encontrados[-1] if encontrados else None
+            self.rowcount = 1 if self._resultado_one else 0
+            return
+
+        if sql_norm.startswith("INSERT INTO public.auditoria"):
+            acao, entidade_id, titulo, subtitulo, usuario_id, usuario_nome = (
+                params[0],
+                int(params[1]),
+                str(params[2]),
+                params[3],
+                int(params[4]) if params[4] is not None else None,
+                params[5],
+            )
+            novo_id = self.banco.proximo_auditoria_id
+            self.banco.proximo_auditoria_id += 1
+            registro = {
+                "id": novo_id,
+                "entidade": "notificacao_reagendamento",
+                "acao": acao,
+                "entidade_id": entidade_id,
+                "titulo": titulo,
+                "subtitulo": subtitulo,
+                "usuario_id": usuario_id,
+                "usuario_nome": usuario_nome,
+                "criado_em": datetime(2026, 11, 1, 9, 0, tzinfo=obter_fuso_sao_paulo()),
+            }
+            self.banco.work_auditoria.append(registro)
+            self._resultado_one = copy.deepcopy(registro)
+            self.rowcount = 1
+            return
+
+        if "SELECT ta.id AS turma_aluno_id, ta.turma_id, ta.aluno_id" in sql_norm and "AS datas_notificadas" in sql_norm:
+            amanha, hoje = params[0], params[1]
+            rows = []
+            for ta in self.banco.work_turmas_aluno:
+                t = self.banco.work_turmas.get(int(ta["turma_id"]))
+                al = self.banco.work_alunos.get(int(ta["aluno_id"]))
+                if not t or not al:
+                    continue
+                if not t.get("ativo", True) or not al.get("ativo", True):
+                    continue
+                ativo = bool(ta.get("ativo", True))
+                eh_excecao = (
+                    not ativo
+                    and (ta.get("tipo_recorrencia") or "").lower() == "reposicao"
+                    and ta.get("data_inicio") == ta.get("data_fim")
+                )
+                if not (ativo or eh_excecao):
+                    continue
+                if ta.get("data_inicio") and ta["data_inicio"] > amanha:
+                    continue
+                if ta.get("data_fim") and ta["data_fim"] < hoje:
+                    continue
+                datas_notif = [
+                    a["titulo"]
+                    for a in self.banco.work_auditoria
+                    if a.get("entidade") == "notificacao_reagendamento"
+                    and a.get("acao") == "enviado"
+                    and int(a.get("entidade_id")) == int(ta["id"])
+                ]
+                rows.append({
+                    "turma_aluno_id": int(ta["id"]),
+                    "turma_id": int(ta["turma_id"]),
+                    "aluno_id": int(ta["aluno_id"]),
+                    "tipo_recorrencia": ta.get("tipo_recorrencia"),
+                    "dias_semana": copy.deepcopy(ta.get("dias_semana")),
+                    "dia_mes": ta.get("dia_mes"),
+                    "data_inicio": ta.get("data_inicio"),
+                    "data_fim": ta.get("data_fim"),
+                    "ativo": ativo,
+                    "vinculo_created_at": ta.get("created_at"),
+                    "vinculo_updated_at": ta.get("updated_at"),
+                    "turma_nome": t["nome"],
+                    "usuario_id": t["usuario_id"],
+                    "horario_inicio": t["horario_inicio"],
+                    "horario_fim": t["horario_fim"],
+                    "turma_tipo_recorrencia": t.get("tipo_recorrencia", "semanal"),
+                    "turma_dias_semana": copy.deepcopy(t.get("dias_semana")),
+                    "turma_dia_mes": t.get("dia_mes"),
+                    "turma_data_inicio": t.get("data_inicio"),
+                    "turma_data_fim": t.get("data_fim"),
+                    "turma_created_at": t.get("created_at"),
+                    "aluno_nome": al["nome"],
+                    "telefone": al.get("telefone"),
+                    "professor_nome": t.get("professor_nome", "Camila"),
+                    "datas_notificadas": datas_notif,
+                })
+            rows.sort(key=lambda r: (r["horario_inicio"], r["turma_aluno_id"]))
+            self._resultado_all = rows
+            self.rowcount = len(rows)
+            return
+
         raise AssertionError(f"SQL não mapeado no banco de teste stateful: {sql_norm}")
 
     def fetchone(self):
@@ -278,13 +386,16 @@ class _BancoStatefulFake:
         self.turmas = {int(t["id"]): copy.deepcopy(t) for t in turmas}
         self.alunos = {int(a["id"]): copy.deepcopy(a) for a in alunos}
         self.turmas_aluno = [copy.deepcopy(v) for v in turmas_aluno]
+        self.auditoria = []
         self.proximo_id = max((int(v["id"]) for v in self.turmas_aluno), default=100) + 1
+        self.proximo_auditoria_id = 1
         self._iniciar_copia_trabalho()
 
     def _iniciar_copia_trabalho(self):
         self.work_turmas = copy.deepcopy(self.turmas)
         self.work_alunos = copy.deepcopy(self.alunos)
         self.work_turmas_aluno = copy.deepcopy(self.turmas_aluno)
+        self.work_auditoria = copy.deepcopy(self.auditoria)
 
     def nova_conexao(self):
         self._iniciar_copia_trabalho()
@@ -294,6 +405,7 @@ class _BancoStatefulFake:
         self.turmas = copy.deepcopy(self.work_turmas)
         self.alunos = copy.deepcopy(self.work_alunos)
         self.turmas_aluno = copy.deepcopy(self.work_turmas_aluno)
+        self.auditoria = copy.deepcopy(self.work_auditoria)
 
     def reverter_transacao(self):
         self._iniciar_copia_trabalho()
@@ -911,6 +1023,248 @@ class ReagendamentoTest(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.get_json()["total"], 0)
+
+    def test_notificacao_n8n_autenticacao_obrigatoria(self):
+        payload = {"turma_aluno_id": 42, "data": "2026-11-02"}
+        r_sem_chave_envio = self.client.post("/automacoes/reagendamentos/enviado", json=payload)
+        self.assertEqual(r_sem_chave_envio.status_code, 401)
+
+        r_sem_chave_falha = self.client.post("/automacoes/reagendamentos/falha", json=payload)
+        self.assertEqual(r_sem_chave_falha.status_code, 401)
+
+        r_chave_invalida = self.client.post(
+            "/automacoes/reagendamentos/enviado",
+            json=payload,
+            headers={"X-N8N-API-KEY": "errada"},
+        )
+        self.assertEqual(r_chave_invalida.status_code, 401)
+
+    def test_notificacao_n8n_sucesso_impede_reenvio_mesma_ocorrencia_preservando_outras(self):
+        banco = self._criar_cenario_stateful(ocupantes_destino=2)
+        headers = {"X-N8N-API-KEY": "chave-n8n-teste"}
+
+        with patch("models.turmas_aluno_model.get_connection", side_effect=banco.nova_conexao), \
+             patch("models.turmas_aluno_model.agora_sao_paulo", return_value=self.agora_valido), \
+             patch("services.token_reagendamento_service.agora_sao_paulo", return_value=self.agora_valido):
+
+            r_lista_1 = self.client.get(
+                "/automacoes/reagendamentos?data_hora=2026-11-01T09:02:00-03:00&janela_minutos=5",
+                headers=headers,
+            )
+            self.assertEqual(r_lista_1.status_code, 200)
+            agendamentos_1 = r_lista_1.get_json()["agendamentos"]
+            ids_elegiveis_1 = [a["turma_aluno_id"] for a in agendamentos_1]
+            self.assertIn(42, ids_elegiveis_1)
+            self.assertIn(43, ids_elegiveis_1)
+
+            r_envio = self.client.post(
+                "/automacoes/reagendamentos/enviado",
+                headers=headers,
+                json={
+                    "turma_aluno_id": 42,
+                    "aluno_id": 10,
+                    "data": "2026-11-02",
+                    "message_id": "MSG-WPP-001",
+                    "execution_id": "exec-n8n-100",
+                },
+            )
+            self.assertEqual(r_envio.status_code, 201)
+            dados_envio = r_envio.get_json()
+            self.assertTrue(dados_envio["registrado"])
+            self.assertEqual(dados_envio["status"], "enviado")
+            self.assertEqual(dados_envio["turma_aluno_id"], 42)
+            self.assertEqual(dados_envio["data"], "2026-11-02")
+            self.assertEqual(dados_envio["message_id"], "MSG-WPP-001")
+
+            r_duplicado = self.client.post(
+                "/automacoes/reagendamentos/enviado",
+                headers=headers,
+                json={
+                    "turma_aluno_id": 42,
+                    "data": "2026-11-02",
+                    "message_id": "MSG-WPP-002",
+                },
+            )
+            self.assertEqual(r_duplicado.status_code, 409)
+            self.assertIn("já foi enviada", r_duplicado.get_json()["erro"])
+
+            r_lista_2 = self.client.get(
+                "/automacoes/reagendamentos?data_hora=2026-11-01T09:03:00-03:00&janela_minutos=5",
+                headers=headers,
+            )
+            self.assertEqual(r_lista_2.status_code, 200)
+            ids_elegiveis_2 = [a["turma_aluno_id"] for a in r_lista_2.get_json()["agendamentos"]]
+            self.assertNotIn(42, ids_elegiveis_2)
+            self.assertIn(43, ids_elegiveis_2)
+
+            r_quinta_lista = self.client.get(
+                "/automacoes/reagendamentos?data_hora=2026-11-04T09:02:00-03:00&janela_minutos=5",
+                headers=headers,
+            )
+            self.assertEqual(r_quinta_lista.status_code, 200)
+            ids_quinta = [a["turma_aluno_id"] for a in r_quinta_lista.get_json()["agendamentos"]]
+            self.assertIn(42, ids_quinta)
+
+            r_envio_quinta = self.client.post(
+                "/automacoes/reagendamentos/enviado",
+                headers=headers,
+                json={
+                    "turma_aluno_id": 42,
+                    "data": "2026-11-05",
+                    "message_id": "MSG-WPP-QUINTA",
+                },
+            )
+            self.assertEqual(r_envio_quinta.status_code, 201)
+
+    def test_notificacao_n8n_falha_permite_nova_tentativa_ate_sucesso(self):
+        banco = self._criar_cenario_stateful(ocupantes_destino=2)
+        headers = {"X-N8N-API-KEY": "chave-n8n-teste"}
+
+        with patch("models.turmas_aluno_model.get_connection", side_effect=banco.nova_conexao), \
+             patch("models.turmas_aluno_model.agora_sao_paulo", return_value=self.agora_valido), \
+             patch("services.token_reagendamento_service.agora_sao_paulo", return_value=self.agora_valido):
+
+            r_falha = self.client.post(
+                "/automacoes/reagendamentos/falha",
+                headers=headers,
+                json={
+                    "turma_aluno_id": 42,
+                    "data": "2026-11-02",
+                    "erro": "Timeout na API do WhatsApp",
+                    "execution_id": "exec-falha-1",
+                },
+            )
+            self.assertEqual(r_falha.status_code, 201)
+            dados_falha = r_falha.get_json()
+            self.assertTrue(dados_falha["registrado"])
+            self.assertEqual(dados_falha["status"], "falha")
+            self.assertEqual(dados_falha["erro"], "Timeout na API do WhatsApp")
+
+            r_lista = self.client.get(
+                "/automacoes/reagendamentos?data_hora=2026-11-01T09:02:00-03:00&janela_minutos=5",
+                headers=headers,
+            )
+            ids_elegiveis = [a["turma_aluno_id"] for a in r_lista.get_json()["agendamentos"]]
+            self.assertIn(42, ids_elegiveis)
+
+            r_sucesso = self.client.post(
+                "/automacoes/reagendamentos/enviado",
+                headers=headers,
+                json={
+                    "turma_aluno_id": 42,
+                    "data": "2026-11-02",
+                    "message_id": "MSG-RETRY-OK",
+                },
+            )
+            self.assertEqual(r_sucesso.status_code, 201)
+
+            r_falha_apos_sucesso = self.client.post(
+                "/automacoes/reagendamentos/falha",
+                headers=headers,
+                json={
+                    "turma_aluno_id": 42,
+                    "data": "2026-11-02",
+                    "erro": "Erro tardio",
+                },
+            )
+            self.assertEqual(r_falha_apos_sucesso.status_code, 409)
+
+    def test_notificacao_n8n_validacoes_payload_e_token(self):
+        banco = self._criar_cenario_stateful(ocupantes_destino=2)
+        headers = {"X-N8N-API-KEY": "chave-n8n-teste"}
+
+        with patch("models.turmas_aluno_model.get_connection", side_effect=banco.nova_conexao), \
+             patch("models.turmas_aluno_model.agora_sao_paulo", return_value=self.agora_valido), \
+             patch("services.token_reagendamento_service.agora_sao_paulo", return_value=self.agora_valido), \
+             patch("controllers.reagendamento_controller.agora_sao_paulo", return_value=self.agora_valido):
+
+            r_por_token = self.client.post(
+                "/automacoes/reagendamentos/enviado",
+                headers=headers,
+                json={"token": self.token_valido, "message_id": "MSG-TOKEN-1"},
+            )
+            self.assertEqual(r_por_token.status_code, 201)
+            self.assertEqual(r_por_token.get_json()["turma_aluno_id"], 42)
+            self.assertEqual(r_por_token.get_json()["data"], "2026-11-02")
+
+            r_inexistente = self.client.post(
+                "/automacoes/reagendamentos/enviado",
+                headers=headers,
+                json={"turma_aluno_id": 9999, "data": "2026-11-02"},
+            )
+            self.assertEqual(r_inexistente.status_code, 404)
+
+            r_dia_sem_aula = self.client.post(
+                "/automacoes/reagendamentos/enviado",
+                headers=headers,
+                json={"turma_aluno_id": 42, "data": "2026-11-03"},
+            )
+            self.assertEqual(r_dia_sem_aula.status_code, 400)
+
+    def test_notificacao_n8n_bloqueia_quando_ocorrencia_ja_foi_reagendada(self):
+        banco = self._criar_cenario_stateful(ocupantes_destino=2)
+        headers = {"X-N8N-API-KEY": "chave-n8n-teste"}
+
+        with patch("models.turmas_aluno_model.get_connection", side_effect=banco.nova_conexao), \
+             patch("models.turmas_aluno_model.agora_sao_paulo", return_value=self.agora_valido), \
+             patch("services.token_reagendamento_service.agora_sao_paulo", return_value=self.agora_valido), \
+             patch("controllers.reagendamento_controller._notificar_confirmacao_n8n", return_value=True):
+
+            r_confirmar = self.client.post(
+                f"/reagendamentos/{self.token_valido}/confirmar",
+                json={"turma_id": 2, "data": "2026-11-03"},
+            )
+            self.assertEqual(r_confirmar.status_code, 200)
+            reposicao_id = r_confirmar.get_json()["novaAula"]["turmaAlunoId"]
+
+            r_notif_recorrente_reagendada = self.client.post(
+                "/automacoes/reagendamentos/enviado",
+                headers=headers,
+                json={
+                    "turma_aluno_id": 42,
+                    "data": "2026-11-02",
+                    "message_id": "MSG-ATRASADA-001",
+                },
+            )
+            self.assertEqual(r_notif_recorrente_reagendada.status_code, 409)
+            self.assertIn("reagendada", r_notif_recorrente_reagendada.get_json()["erro"])
+
+            r_falha_recorrente_reagendada = self.client.post(
+                "/automacoes/reagendamentos/falha",
+                headers=headers,
+                json={
+                    "turma_aluno_id": 42,
+                    "data": "2026-11-02",
+                    "erro": "Falha tardia",
+                },
+            )
+            self.assertEqual(r_falha_recorrente_reagendada.status_code, 409)
+
+            expira_terca = TokenReagendamentoService.calcular_expiracao(date(2026, 11, 3), time(15, 0))
+            with self.app.app_context():
+                token_reposicao = TokenReagendamentoService.gerar_token(
+                    aluno_id=10,
+                    turma_aluno_id=reposicao_id,
+                    expira_em=expira_terca,
+                )
+
+            r_reagendar_rep = self.client.post(
+                f"/reagendamentos/{token_reposicao}/confirmar",
+                json={"turma_id": 3, "data": "2026-11-04"},
+            )
+            self.assertEqual(r_reagendar_rep.status_code, 200)
+
+            r_notif_reposicao_antiga = self.client.post(
+                "/automacoes/reagendamentos/enviado",
+                headers=headers,
+                json={
+                    "turma_aluno_id": reposicao_id,
+                    "data": "2026-11-03",
+                    "message_id": "MSG-ATRASADA-002",
+                },
+            )
+            self.assertEqual(r_notif_reposicao_antiga.status_code, 409)
+            self.assertIn("reagendada", r_notif_reposicao_antiga.get_json()["erro"])
 
 
 if __name__ == "__main__":
