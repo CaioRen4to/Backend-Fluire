@@ -1,13 +1,23 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 from config.database import get_connection
 from models.turmas_model import (
+    CAPACIDADE_MAXIMA_TURMA,
     NOMES_DIAS_SEMANA,
     normalizar_data,
+    normalizar_horario,
     turma_ocorre_na_data,
     _serializar_turma,
 )
+from services.token_reagendamento_service import (
+    TokenReagendamentoService,
+    agora_sao_paulo,
+    normalizar_datetime_sao_paulo,
+    obter_fuso_sao_paulo,
+)
 
 TIPOS_RECORRENCIA_ALUNO = ("diaria", "semanal", "mensal", "pontual", "reposicao", "avulsa")
+TIPOS_RECORRENCIA_FIXA_ALUNO = ("diaria", "semanal", "mensal")
+DIAS_JANELA_REAGENDAMENTO = 7
 
 
 class CapacidadeTurmaExcedidaError(Exception):
@@ -16,6 +26,39 @@ class CapacidadeTurmaExcedidaError(Exception):
 
 class MatriculaDuplicadaTurmaError(Exception):
     pass
+
+
+class ReagendamentoError(Exception):
+    status_code = 400
+
+    def __init__(self, mensagem, status_code=None):
+        super().__init__(mensagem)
+        if status_code is not None:
+            self.status_code = status_code
+
+
+class ReservaReagendamentoNaoEncontradaError(ReagendamentoError):
+    status_code = 404
+
+
+class ReservaReagendamentoInativaError(ReagendamentoError):
+    status_code = 409
+
+
+class TokenAlunoIncompativelError(ReagendamentoError):
+    status_code = 403
+
+
+class PrazoReagendamentoExpiradoError(ReagendamentoError):
+    status_code = 409
+
+
+class ReagendamentoJaRealizadoError(ReagendamentoError):
+    status_code = 409
+
+
+class TurmaIncompativelReagendamentoError(ReagendamentoError):
+    status_code = 400
 
 
 def aluno_programado_na_data(vinculo, data_alvo):
@@ -44,6 +87,58 @@ def aluno_programado_na_data(vinculo, data_alvo):
             return data_inicio.weekday() == data_alvo.weekday()
         return False
     return False
+
+
+def _eh_marcador_ocorrencia_reagendada(vinculo, data_alvo=None):
+    if bool(vinculo.get("ativo", True)):
+        return False
+    if (vinculo.get("tipo_recorrencia") or "").lower() != "reposicao":
+        return False
+    ini = normalizar_data(vinculo.get("data_inicio"), obrigatorio=False)
+    fim = normalizar_data(vinculo.get("data_fim"), obrigatorio=False)
+    if ini is None or fim is None or ini != fim:
+        return False
+    if data_alvo is not None and ini != data_alvo:
+        return False
+    return True
+
+
+def _filtrar_vinculos_ativos_na_data(vinculos, data_alvo, turma_id_padrao=None):
+    reagendados = set()
+    for v in vinculos or []:
+        if _eh_marcador_ocorrencia_reagendada(v, data_alvo):
+            tid = v.get("turma_id", turma_id_padrao)
+            aid = v.get("aluno_id")
+            if tid is not None and aid is not None:
+                reagendados.add((int(tid), int(aid)))
+
+    ativos = []
+    alunos_vistos = set()
+    for v in vinculos or []:
+        if not v.get("ativo", True):
+            continue
+        if not aluno_programado_na_data(v, data_alvo):
+            continue
+        tid = v.get("turma_id", turma_id_padrao)
+        aid = v.get("aluno_id")
+        tipo_v = (v.get("tipo_recorrencia") or "semanal").lower()
+        if (
+            tipo_v in TIPOS_RECORRENCIA_FIXA_ALUNO
+            and tid is not None
+            and aid is not None
+            and (int(tid), int(aid)) in reagendados
+        ):
+            continue
+        chave_aluno = (
+            int(tid) if tid is not None else None,
+            int(aid) if aid is not None else id(v),
+        )
+        if chave_aluno in alunos_vistos:
+            continue
+        alunos_vistos.add(chave_aluno)
+        ativos.append(v)
+
+    return ativos
 
 
 def _serializar_vinculo(row):
@@ -75,6 +170,8 @@ def _serializar_vinculo(row):
         res["telefone"] = row.get("telefone")
     if "turma_nome" in row:
         res["turma_nome"] = row.get("turma_nome")
+    if "professor_nome" in row:
+        res["professor_nome"] = row.get("professor_nome")
     if "horario_inicio" in row and row.get("horario_inicio") is not None:
         res["horario_inicio"] = str(row["horario_inicio"])[:5]
     if "horario_fim" in row and row.get("horario_fim") is not None:
@@ -82,15 +179,48 @@ def _serializar_vinculo(row):
     return res
 
 
+def _formatar_resumo_aula(turma_id, turma_nome, data_aula, horario_inicio, horario_fim, professor_nome=None, usuario_id=None, vinculo_id=None):
+    data_iso = data_aula.isoformat() if isinstance(data_aula, date) else str(data_aula)[:10]
+    h_ini = str(horario_inicio)[:5] if horario_inicio is not None else ""
+    h_fim = str(horario_fim)[:5] if horario_fim is not None else ""
+    prof = professor_nome or (f"Professor #{usuario_id}" if usuario_id else "Professor")
+    resumo = {
+        "id": f"{turma_id}-{data_iso}",
+        "turma_id": turma_id,
+        "turmaId": turma_id,
+        "data": data_iso,
+        "nome": turma_nome,
+        "horario_inicio": h_ini,
+        "horarioInicio": h_ini,
+        "horario_fim": h_fim,
+        "horarioFim": h_fim,
+        "professor_nome": prof,
+        "professorNome": prof,
+    }
+    if vinculo_id is not None:
+        resumo["turma_aluno_id"] = vinculo_id
+        resumo["turmaAlunoId"] = vinculo_id
+    return resumo
+
+
 class TurmasAlunoModel:
 
     @staticmethod
+    def _obter_capacidade_turma(turma):
+        cap_raw = turma.get("capacidade_maxima") if isinstance(turma, dict) else None
+        return min(int(cap_raw or CAPACIDADE_MAXIMA_TURMA), CAPACIDADE_MAXIMA_TURMA)
+
+    @staticmethod
     def _validar_capacidade_cursor(cursor, turma, novo_vinculo, ignorar_vinculo_id=None):
-        capacidade = int(turma.get("capacidade_maxima") or 7)
+        capacidade = TurmasAlunoModel._obter_capacidade_turma(turma)
         sql = """
-            SELECT id, aluno_id, tipo_recorrencia, dias_semana, dia_mes, data_inicio, data_fim, ativo
+            SELECT id, turma_id, aluno_id, tipo_recorrencia, dias_semana, dia_mes, data_inicio, data_fim, ativo
             FROM public.turmas_aluno
-            WHERE turma_id = %s AND ativo = TRUE
+            WHERE turma_id = %s
+              AND (
+                  ativo = TRUE
+                  OR (ativo = FALSE AND tipo_recorrencia = 'reposicao' AND data_inicio = data_fim)
+              )
         """
         params = [turma["id"]]
         if ignorar_vinculo_id is not None:
@@ -102,7 +232,13 @@ class TurmasAlunoModel:
         tipo_novo = novo_vinculo["tipo_recorrencia"]
         if tipo_novo in ("pontual", "reposicao", "avulsa"):
             data_alvo = novo_vinculo["data_inicio"]
-            ocupados = sum(1 for v in existentes if aluno_programado_na_data(v, data_alvo))
+            ocupados = len(
+                _filtrar_vinculos_ativos_na_data(
+                    existentes,
+                    data_alvo,
+                    turma_id_padrao=turma["id"],
+                )
+            )
             if ocupados >= capacidade:
                 raise CapacidadeTurmaExcedidaError(
                     f"Capacidade máxima da turma ({capacidade} alunos) atingida para a data {data_alvo}"
@@ -112,6 +248,8 @@ class TurmasAlunoModel:
             for dia in dias_alvo:
                 ocupados = 0
                 for v in existentes:
+                    if not v.get("ativo", True):
+                        continue
                     t_v = (v.get("tipo_recorrencia") or "semanal").lower()
                     if t_v == "diaria":
                         ocupados += 1
@@ -127,7 +265,8 @@ class TurmasAlunoModel:
         else:
             fixos = sum(
                 1 for v in existentes
-                if (v.get("tipo_recorrencia") or "semanal").lower() in ("diaria", "semanal", "mensal")
+                if v.get("ativo", True)
+                and (v.get("tipo_recorrencia") or "semanal").lower() in TIPOS_RECORRENCIA_FIXA_ALUNO
             )
             if fixos >= capacidade:
                 raise CapacidadeTurmaExcedidaError(
@@ -168,10 +307,10 @@ class TurmasAlunoModel:
                     raise LookupError("Aluno não encontrado")
 
                 if dias_semana is None and tipo_recorrencia == "semanal":
-                    dias_semana = turma.get("dias_semana") or [data_inicio.weekday()]
+                    dias_semana = turma.get("dias_semana") or ([data_inicio.weekday()] if data_inicio else None)
 
                 if dia_mes is None and tipo_recorrencia == "mensal":
-                    dia_mes = turma.get("dia_mes") or data_inicio.day
+                    dia_mes = turma.get("dia_mes") or (data_inicio.day if data_inicio else None)
 
                 novo_vinculo = {
                     "turma_id": turma_id,
@@ -345,7 +484,12 @@ class TurmasAlunoModel:
                     ORDER BY t.nome, al.nome
                     """
                 )
-                return [_serializar_vinculo(r) for r in (cursor.fetchall() or [])]
+                rows = cursor.fetchall() or []
+                return [
+                    _serializar_vinculo(r)
+                    for r in rows
+                    if not _eh_marcador_ocorrencia_reagendada(r)
+                ]
         finally:
             connection.close()
 
@@ -394,7 +538,12 @@ class TurmasAlunoModel:
                     sql += " AND ta.ativo = TRUE"
                 sql += " ORDER BY al.nome"
                 cursor.execute(sql, (turma_id,))
-                return [_serializar_vinculo(r) for r in (cursor.fetchall() or [])]
+                rows = cursor.fetchall() or []
+                return [
+                    _serializar_vinculo(r)
+                    for r in rows
+                    if not _eh_marcador_ocorrencia_reagendada(r)
+                ]
         finally:
             connection.close()
 
@@ -416,7 +565,12 @@ class TurmasAlunoModel:
                     sql += " AND ta.ativo = TRUE AND t.ativo = TRUE"
                 sql += " ORDER BY t.horario_inicio, t.nome"
                 cursor.execute(sql, (aluno_id,))
-                return [_serializar_vinculo(r) for r in (cursor.fetchall() or [])]
+                rows = cursor.fetchall() or []
+                return [
+                    _serializar_vinculo(r)
+                    for r in rows
+                    if not _eh_marcador_ocorrencia_reagendada(r)
+                ]
         finally:
             connection.close()
 
@@ -430,14 +584,16 @@ class TurmasAlunoModel:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    SELECT id, nome, usuario_id, horario_inicio, horario_fim,
-                           tipo_recorrencia, dias_semana, dia_mes, data_inicio, data_fim,
-                           capacidade_maxima, ativo, created_by, updated_by, created_at, updated_at
-                    FROM public.turmas
-                    WHERE ativo = TRUE
-                      AND data_inicio <= %s
-                      AND (data_fim IS NULL OR data_fim >= %s)
-                    ORDER BY horario_inicio, nome
+                    SELECT t.id, t.nome, t.usuario_id, t.horario_inicio, t.horario_fim,
+                           t.tipo_recorrencia, t.dias_semana, t.dia_mes, t.data_inicio, t.data_fim,
+                           t.capacidade_maxima, t.ativo, t.created_by, t.updated_by, t.created_at, t.updated_at,
+                           u.nome AS professor_nome
+                    FROM public.turmas t
+                    LEFT JOIN public.usuarios u ON t.usuario_id = u.id
+                    WHERE t.ativo = TRUE
+                      AND t.data_inicio <= %s
+                      AND (t.data_fim IS NULL OR t.data_fim >= %s)
+                    ORDER BY t.horario_inicio, t.nome
                     """,
                     (data_alvo, data_alvo),
                 )
@@ -457,7 +613,10 @@ class TurmasAlunoModel:
                     FROM public.turmas_aluno ta
                     INNER JOIN public.alunos al ON ta.aluno_id = al.id
                     WHERE ta.turma_id = ANY(%s)
-                      AND ta.ativo = TRUE
+                      AND (
+                          ta.ativo = TRUE
+                          OR (ta.ativo = FALSE AND ta.tipo_recorrencia = 'reposicao' AND ta.data_inicio = ta.data_fim)
+                      )
                       AND ta.data_inicio <= %s
                       AND (ta.data_fim IS NULL OR ta.data_fim >= %s)
                     ORDER BY al.nome
@@ -465,18 +624,21 @@ class TurmasAlunoModel:
                     (turma_ids, data_alvo, data_alvo),
                 )
                 vinculos = cursor.fetchall() or []
+                vinculos_ativos_dia = _filtrar_vinculos_ativos_na_data(vinculos, data_alvo)
 
                 vinculos_por_turma = {}
-                for v in vinculos:
-                    if aluno_programado_na_data(v, data_alvo):
-                        vinculos_por_turma.setdefault(v["turma_id"], []).append(_serializar_vinculo(v))
+                for v in vinculos_ativos_dia:
+                    vinculos_por_turma.setdefault(v["turma_id"], []).append(_serializar_vinculo(v))
 
                 agenda = []
                 for t in turmas_do_dia:
                     serializada = _serializar_turma(t)
+                    if t.get("professor_nome"):
+                        serializada["professor_nome"] = t.get("professor_nome")
                     alunos_dia = vinculos_por_turma.get(t["id"], [])
-                    capacidade = int(t.get("capacidade_maxima") or 7)
+                    capacidade = TurmasAlunoModel._obter_capacidade_turma(t)
                     ocupadas = len(alunos_dia)
+                    serializada["capacidade_maxima"] = capacidade
                     serializada["data"] = data_alvo.isoformat()
                     serializada["dia_semana_data"] = NOMES_DIAS_SEMANA[data_alvo.weekday()]
                     serializada["vagas_ocupadas"] = ocupadas
@@ -488,3 +650,648 @@ class TurmasAlunoModel:
                 return agenda
         finally:
             connection.close()
+
+    @staticmethod
+    def buscar_contexto_reagendamento(vinculo_id):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT ta.id, ta.turma_id, ta.aluno_id, ta.tipo_recorrencia,
+                           ta.dias_semana, ta.dia_mes, ta.data_inicio, ta.data_fim, ta.ativo,
+                           ta.created_by, ta.updated_by, ta.created_at, ta.updated_at,
+                           t.nome AS turma_nome, t.usuario_id, t.horario_inicio, t.horario_fim,
+                           t.tipo_recorrencia AS turma_tipo_recorrencia,
+                           t.dias_semana AS turma_dias_semana,
+                           t.dia_mes AS turma_dia_mes,
+                           t.data_inicio AS turma_data_inicio,
+                           t.data_fim AS turma_data_fim,
+                           t.capacidade_maxima,
+                           t.ativo AS turma_ativa,
+                           t.updated_at AS turma_updated_at,
+                           al.nome AS aluno_nome, al.email, al.telefone,
+                           COALESCE(al.ativo, TRUE) AS aluno_ativo,
+                           u.nome AS professor_nome,
+                           ARRAY(
+                               SELECT ex.data_inicio
+                               FROM public.turmas_aluno ex
+                               WHERE ex.turma_id = ta.turma_id
+                                 AND ex.aluno_id = ta.aluno_id
+                                 AND ex.ativo = FALSE
+                                 AND ex.tipo_recorrencia = 'reposicao'
+                                 AND ex.data_inicio = ex.data_fim
+                           ) AS datas_reagendadas
+                    FROM public.turmas_aluno ta
+                    INNER JOIN public.turmas t ON ta.turma_id = t.id
+                    INNER JOIN public.alunos al ON ta.aluno_id = al.id
+                    LEFT JOIN public.usuarios u ON t.usuario_id = u.id
+                    WHERE ta.id = %s
+                    """,
+                    (vinculo_id,),
+                )
+                return cursor.fetchone()
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _foi_reagendado_pelo_aluno_no_mesmo_dia(vinculo_row, turma_row, horario_token, dt_aula_token):
+        horario_banco = normalizar_horario(turma_row.get("horario_inicio"))
+        if horario_banco == horario_token:
+            return False
+
+        tipo_vinculo = (vinculo_row.get("tipo_recorrencia") or "").lower()
+        if tipo_vinculo != "reposicao" or vinculo_row.get("updated_by") is not None:
+            return False
+
+        ta_updated = vinculo_row.get("updated_at")
+        ta_created = vinculo_row.get("created_at")
+        if not ta_updated:
+            return False
+
+        if ta_created and str(ta_updated) == str(ta_created):
+            return False
+
+        try:
+            dt_ta_updated = normalizar_datetime_sao_paulo(ta_updated)
+            turma_updated = turma_row.get("turma_updated_at") or turma_row.get("updated_at")
+            if turma_updated:
+                dt_turma_updated = normalizar_datetime_sao_paulo(turma_updated)
+                if dt_turma_updated >= dt_ta_updated:
+                    return False
+            if dt_ta_updated >= (dt_aula_token - timedelta(hours=24)):
+                return True
+        except Exception:
+            return True
+
+        return True
+
+    @staticmethod
+    def validar_contexto_reagendamento(contexto, payload_token, agora_sp=None):
+        if not contexto:
+            raise ReservaReagendamentoNaoEncontradaError("Agendamento não encontrado.")
+
+        if not contexto.get("ativo", True) or not contexto.get("turma_ativa", True) or not contexto.get("aluno_ativo", True):
+            raise ReservaReagendamentoInativaError("Este agendamento não está mais ativo.")
+
+        if int(contexto["aluno_id"]) != int(payload_token["aluno_id"]):
+            raise TokenAlunoIncompativelError("Este link não pertence ao aluno informado.")
+
+        agora_ref = (
+            normalizar_datetime_sao_paulo(agora_sp)
+            if agora_sp is not None
+            else agora_sao_paulo()
+        )
+        data_token, horario_token, dt_aula_token = TokenReagendamentoService.extrair_referencia_original(payload_token)
+
+        turma_info = {
+            "id": contexto["turma_id"],
+            "ativo": contexto.get("turma_ativa", True),
+            "tipo_recorrencia": contexto.get("turma_tipo_recorrencia") or "semanal",
+            "dias_semana": contexto.get("turma_dias_semana"),
+            "dia_mes": contexto.get("turma_dia_mes"),
+            "data_inicio": contexto.get("turma_data_inicio"),
+            "data_fim": contexto.get("turma_data_fim"),
+            "horario_inicio": contexto.get("horario_inicio"),
+            "turma_updated_at": contexto.get("turma_updated_at"),
+        }
+
+        if not aluno_programado_na_data(contexto, data_token) or not turma_ocorre_na_data(turma_info, data_token):
+            raise ReagendamentoJaRealizadoError(
+                "Este reagendamento já foi realizado ou a sessão original não está mais ativa."
+            )
+
+        datas_reagendadas = {
+            normalizar_data(d, obrigatorio=False)
+            for d in (contexto.get("datas_reagendadas") or [])
+            if d is not None
+        }
+        if (
+            (contexto.get("tipo_recorrencia") or "semanal").lower() in TIPOS_RECORRENCIA_FIXA_ALUNO
+            and data_token in datas_reagendadas
+        ):
+            raise ReagendamentoJaRealizadoError(
+                "Este reagendamento já foi realizado ou a sessão original não está mais ativa."
+            )
+
+        if TurmasAlunoModel._foi_reagendado_pelo_aluno_no_mesmo_dia(contexto, turma_info, horario_token, dt_aula_token):
+            raise ReagendamentoJaRealizadoError(
+                "Este link de reagendamento já foi utilizado."
+            )
+
+        horario_inicio_banco = normalizar_horario(contexto["horario_inicio"])
+        fuso = obter_fuso_sao_paulo()
+        dt_aula_banco = datetime.combine(data_token, horario_inicio_banco, tzinfo=fuso)
+        expira_em_banco = dt_aula_banco - timedelta(hours=2)
+
+        if agora_ref >= expira_em_banco:
+            raise PrazoReagendamentoExpiradoError(
+                "O prazo para reagendar esta aula encerrou (limite de 2 horas antes do início)."
+            )
+
+        return data_token, horario_inicio_banco, dt_aula_banco, expira_em_banco
+
+    @staticmethod
+    def listar_opcoes_reagendamento(aluno_id, turma_id_original, data_original, agora_sp=None, dias=DIAS_JANELA_REAGENDAMENTO, data_filtro=None):
+        agora_ref = (
+            normalizar_datetime_sao_paulo(agora_sp)
+            if agora_sp is not None
+            else agora_sao_paulo()
+        )
+        hoje = agora_ref.date()
+        fuso = obter_fuso_sao_paulo()
+        data_orig = normalizar_data(data_original, "data_original")
+
+        datas_janela = [hoje + timedelta(days=i) for i in range(dias)]
+        datas_iso = [d.isoformat() for d in datas_janela]
+
+        if data_filtro is not None:
+            data_alvo_filtro = normalizar_data(data_filtro, "data")
+            if data_alvo_filtro not in datas_janela:
+                raise TurmaIncompativelReagendamentoError(
+                    f"A data consultada deve estar dentro dos próximos {dias} dias."
+                )
+            datas_consulta = [data_alvo_filtro]
+        else:
+            datas_consulta = datas_janela
+
+        opcoes = []
+        for data_alvo in datas_consulta:
+            agenda_dia = TurmasAlunoModel.resolver_agenda_por_data(data_alvo) or []
+            data_iso = data_alvo.isoformat()
+
+            for turma_dia in agenda_dia:
+                tid = int(turma_dia["id"])
+                if tid == int(turma_id_original) and data_alvo == data_orig:
+                    continue
+
+                h_ini = normalizar_horario(turma_dia["horario_inicio"])
+                dt_inicio_turma = datetime.combine(data_alvo, h_ini, tzinfo=fuso)
+                if dt_inicio_turma <= agora_ref:
+                    continue
+
+                alunos_inscritos = turma_dia.get("alunos") or []
+                if any(int(al.get("aluno_id")) == int(aluno_id) for al in alunos_inscritos):
+                    continue
+
+                capacidade = TurmasAlunoModel._obter_capacidade_turma(turma_dia)
+                ocupadas = len(alunos_inscritos)
+                disponiveis = max(0, capacidade - ocupadas)
+                lotada = disponiveis == 0
+                prof_nome = turma_dia.get("professor_nome") or f"Professor #{turma_dia.get('usuario_id')}"
+
+                opcoes.append({
+                    "id": f"{tid}-{data_iso}",
+                    "turma_id": tid,
+                    "turmaId": tid,
+                    "data": data_iso,
+                    "dia_semana_data": turma_dia.get("dia_semana_data") or NOMES_DIAS_SEMANA[data_alvo.weekday()],
+                    "nome": turma_dia["nome"],
+                    "usuario_id": turma_dia["usuario_id"],
+                    "professor_nome": prof_nome,
+                    "professorNome": prof_nome,
+                    "horario_inicio": turma_dia["horario_inicio"],
+                    "horarioInicio": turma_dia["horario_inicio"],
+                    "horario_fim": turma_dia["horario_fim"],
+                    "horarioFim": turma_dia["horario_fim"],
+                    "capacidade_maxima": capacidade,
+                    "capacidadeMaxima": capacidade,
+                    "vagas_ocupadas": ocupadas,
+                    "vagasOcupadas": ocupadas,
+                    "vagas_disponiveis": disponiveis,
+                    "vagasDisponiveis": disponiveis,
+                    "lotada": lotada,
+                })
+
+        return {
+            "datas": datas_iso,
+            "aulas": opcoes,
+        }
+
+    @staticmethod
+    def confirmar_reagendamento_atomico(
+        vinculo_id,
+        aluno_id,
+        payload_token,
+        nova_turma_id,
+        nova_data,
+        agora_sp=None,
+    ):
+        agora_ref = (
+            normalizar_datetime_sao_paulo(agora_sp)
+            if agora_sp is not None
+            else agora_sao_paulo()
+        )
+        fuso = obter_fuso_sao_paulo()
+        hoje = agora_ref.date()
+        nova_data_obj = normalizar_data(nova_data, "data", obrigatorio=True)
+
+        limite_superior_data = hoje + timedelta(days=DIAS_JANELA_REAGENDAMENTO - 1)
+        if nova_data_obj < hoje or nova_data_obj > limite_superior_data:
+            raise TurmaIncompativelReagendamentoError(
+                f"A nova data deve estar dentro dos próximos {DIAS_JANELA_REAGENDAMENTO} dias."
+            )
+
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT id, turma_id, aluno_id, tipo_recorrencia, dias_semana, dia_mes,
+                           data_inicio, data_fim, ativo, created_by, updated_by, created_at, updated_at
+                    FROM public.turmas_aluno
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (vinculo_id,),
+                )
+                vinculo = cursor.fetchone()
+                if not vinculo:
+                    raise ReservaReagendamentoNaoEncontradaError("Agendamento não encontrado.")
+
+                if not vinculo.get("ativo", True):
+                    raise ReservaReagendamentoInativaError("Este agendamento não está mais ativo.")
+
+                if int(vinculo["aluno_id"]) != int(aluno_id):
+                    raise TokenAlunoIncompativelError("Este link não pertence ao aluno informado.")
+
+                cursor.execute(
+                    """
+                    SELECT id, nome, email, telefone, COALESCE(ativo, TRUE) AS ativo
+                    FROM public.alunos
+                    WHERE id = %s
+                    """,
+                    (aluno_id,),
+                )
+                aluno_row = cursor.fetchone()
+                if not aluno_row or not aluno_row.get("ativo", True):
+                    raise ReservaReagendamentoInativaError("Cadastro do aluno inativo ou não encontrado.")
+
+                turma_origem_id = int(vinculo["turma_id"])
+                turma_destino_id = int(nova_turma_id)
+                turmas_locked = {}
+
+                for tid in sorted({turma_origem_id, turma_destino_id}):
+                    cursor.execute(
+                        """
+                        SELECT t.id, t.nome, t.usuario_id, t.horario_inicio, t.horario_fim,
+                               t.tipo_recorrencia, t.dias_semana, t.dia_mes, t.data_inicio, t.data_fim,
+                               t.capacidade_maxima, t.ativo, t.updated_at AS turma_updated_at,
+                               u.nome AS professor_nome
+                        FROM public.turmas t
+                        LEFT JOIN public.usuarios u ON t.usuario_id = u.id
+                        WHERE t.id = %s
+                        FOR UPDATE OF t
+                        """,
+                        (tid,),
+                    )
+                    t_row = cursor.fetchone()
+                    if t_row:
+                        turmas_locked[tid] = t_row
+
+                turma_origem = turmas_locked.get(turma_origem_id)
+                if not turma_origem or not turma_origem.get("ativo", True):
+                    raise ReservaReagendamentoInativaError("A turma original não está mais ativa.")
+
+                cursor.execute(
+                    """
+                    SELECT id, turma_id, aluno_id, tipo_recorrencia, dias_semana, dia_mes, data_inicio, data_fim, ativo
+                    FROM public.turmas_aluno
+                    WHERE aluno_id = %s
+                      AND turma_id = ANY(%s)
+                      AND id != %s
+                    FOR UPDATE
+                    """,
+                    (aluno_id, sorted({turma_origem_id, turma_destino_id}), vinculo_id),
+                )
+                vinculos_aluno = cursor.fetchall() or []
+
+                datas_reagendadas_origem = [
+                    normalizar_data(v.get("data_inicio"), obrigatorio=False)
+                    for v in vinculos_aluno
+                    if int(v.get("turma_id", turma_origem_id)) == turma_origem_id
+                    and _eh_marcador_ocorrencia_reagendada(v)
+                ]
+
+                contexto_validacao = {
+                    **vinculo,
+                    "turma_ativa": turma_origem.get("ativo", True),
+                    "turma_tipo_recorrencia": turma_origem.get("tipo_recorrencia"),
+                    "turma_dias_semana": turma_origem.get("dias_semana"),
+                    "turma_dia_mes": turma_origem.get("dia_mes"),
+                    "turma_data_inicio": turma_origem.get("data_inicio"),
+                    "turma_data_fim": turma_origem.get("data_fim"),
+                    "horario_inicio": turma_origem.get("horario_inicio"),
+                    "horario_fim": turma_origem.get("horario_fim"),
+                    "turma_updated_at": turma_origem.get("turma_updated_at"),
+                    "aluno_ativo": aluno_row.get("ativo", True),
+                    "datas_reagendadas": datas_reagendadas_origem,
+                }
+
+                data_original, _, _, _ = TurmasAlunoModel.validar_contexto_reagendamento(
+                    contexto_validacao,
+                    payload_token,
+                    agora_sp=agora_ref,
+                )
+
+                turma_destino = turmas_locked.get(turma_destino_id)
+                if not turma_destino or not turma_destino.get("ativo", True):
+                    raise LookupError("Turma de destino não encontrada ou inativa.")
+
+                if turma_destino_id == turma_origem_id and nova_data_obj == data_original:
+                    raise TurmaIncompativelReagendamentoError(
+                        "Selecione uma turma ou data diferente da aula atual."
+                    )
+
+                if not turma_ocorre_na_data(turma_destino, nova_data_obj):
+                    raise TurmaIncompativelReagendamentoError(
+                        "A turma selecionada não ocorre na data escolhida."
+                    )
+
+                horario_inicio_destino = normalizar_horario(turma_destino["horario_inicio"])
+                dt_inicio_destino = datetime.combine(nova_data_obj, horario_inicio_destino, tzinfo=fuso)
+                if dt_inicio_destino <= agora_ref:
+                    raise TurmaIncompativelReagendamentoError(
+                        "Não é possível reagendar para uma turma que já iniciou."
+                    )
+
+                tipo_vinculo = (vinculo.get("tipo_recorrencia") or "semanal").lower()
+                vinculos_aluno_destino = [
+                    v for v in vinculos_aluno
+                    if int(v.get("turma_id", turma_destino_id)) == turma_destino_id
+                ]
+                if tipo_vinculo in TIPOS_RECORRENCIA_FIXA_ALUNO and turma_destino_id == turma_origem_id:
+                    vinculos_aluno_destino.append(vinculo)
+
+                if _filtrar_vinculos_ativos_na_data(
+                    vinculos_aluno_destino,
+                    nova_data_obj,
+                    turma_id_padrao=turma_destino_id,
+                ):
+                    raise MatriculaDuplicadaTurmaError(
+                        "Você já possui uma aula agendada nesta turma para a data selecionada."
+                    )
+
+                novo_vinculo = {
+                    "turma_id": turma_destino_id,
+                    "aluno_id": aluno_id,
+                    "tipo_recorrencia": "reposicao",
+                    "dias_semana": None,
+                    "dia_mes": None,
+                    "data_inicio": nova_data_obj,
+                    "data_fim": nova_data_obj,
+                    "ativo": True,
+                }
+                ignorar_id = None if tipo_vinculo in TIPOS_RECORRENCIA_FIXA_ALUNO else vinculo_id
+                TurmasAlunoModel._validar_capacidade_cursor(
+                    cursor,
+                    turma_destino,
+                    novo_vinculo,
+                    ignorar_vinculo_id=ignorar_id,
+                )
+
+                if tipo_vinculo in TIPOS_RECORRENCIA_FIXA_ALUNO:
+                    cursor.execute(
+                        """
+                        INSERT INTO public.turmas_aluno (
+                            turma_id, aluno_id, tipo_recorrencia, dias_semana, dia_mes,
+                            data_inicio, data_fim, ativo, created_by, updated_by
+                        )
+                        VALUES (%s, %s, 'reposicao', NULL, NULL, %s, %s, FALSE, NULL, NULL)
+                        """,
+                        (turma_origem_id, aluno_id, data_original, data_original),
+                    )
+                    cursor.execute(
+                        """
+                        INSERT INTO public.turmas_aluno (
+                            turma_id, aluno_id, tipo_recorrencia, dias_semana, dia_mes,
+                            data_inicio, data_fim, ativo, created_by, updated_by
+                        )
+                        VALUES (%s, %s, 'reposicao', NULL, NULL, %s, %s, TRUE, NULL, NULL)
+                        RETURNING id, turma_id, aluno_id, tipo_recorrencia, dias_semana,
+                                  dia_mes, data_inicio, data_fim, ativo, created_by, updated_by,
+                                  created_at, updated_at
+                        """,
+                        (turma_destino_id, aluno_id, nova_data_obj, nova_data_obj),
+                    )
+                    atualizado = cursor.fetchone()
+                else:
+                    cursor.execute(
+                        """
+                        UPDATE public.turmas_aluno
+                        SET turma_id = %s,
+                            tipo_recorrencia = 'reposicao',
+                            dias_semana = NULL,
+                            dia_mes = NULL,
+                            data_inicio = %s,
+                            data_fim = %s,
+                            updated_by = NULL,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = %s
+                        RETURNING id, turma_id, aluno_id, tipo_recorrencia, dias_semana,
+                                  dia_mes, data_inicio, data_fim, ativo, created_by, updated_by,
+                                  created_at, updated_at
+                        """,
+                        (turma_destino_id, nova_data_obj, nova_data_obj, vinculo_id),
+                    )
+                    atualizado = cursor.fetchone()
+
+                connection.commit()
+
+                novo_vinculo_id = (
+                    atualizado["id"]
+                    if isinstance(atualizado, dict) and "id" in atualizado
+                    else vinculo_id
+                )
+
+                aula_anterior = _formatar_resumo_aula(
+                    turma_id=turma_origem["id"],
+                    turma_nome=turma_origem["nome"],
+                    data_aula=data_original,
+                    horario_inicio=turma_origem["horario_inicio"],
+                    horario_fim=turma_origem["horario_fim"],
+                    professor_nome=turma_origem.get("professor_nome"),
+                    usuario_id=turma_origem.get("usuario_id"),
+                    vinculo_id=vinculo_id,
+                )
+                nova_aula = _formatar_resumo_aula(
+                    turma_id=turma_destino["id"],
+                    turma_nome=turma_destino["nome"],
+                    data_aula=nova_data_obj,
+                    horario_inicio=turma_destino["horario_inicio"],
+                    horario_fim=turma_destino["horario_fim"],
+                    professor_nome=turma_destino.get("professor_nome"),
+                    usuario_id=turma_destino.get("usuario_id"),
+                    vinculo_id=novo_vinculo_id,
+                )
+
+                return {
+                    "vinculo": _serializar_vinculo(atualizado),
+                    "aluno": {
+                        "id": aluno_row["id"],
+                        "nome": aluno_row["nome"],
+                        "telefone": aluno_row.get("telefone"),
+                    },
+                    "aula_anterior": aula_anterior,
+                    "nova_aula": nova_aula,
+                }
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    @staticmethod
+    def listar_elegiveis_reagendamento_n8n(agora_sp=None, janela_minutos=5):
+        agora_ref = (
+            normalizar_datetime_sao_paulo(agora_sp)
+            if agora_sp is not None
+            else agora_sao_paulo()
+        )
+        fuso = obter_fuso_sao_paulo()
+        inicio_janela = agora_ref - timedelta(minutes=janela_minutos)
+        hoje = agora_ref.date()
+        amanha = (agora_ref + timedelta(hours=24)).date()
+        datas_candidatas = sorted({hoje, amanha})
+
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT ta.id AS turma_aluno_id, ta.turma_id, ta.aluno_id,
+                           ta.tipo_recorrencia, ta.dias_semana, ta.dia_mes,
+                           ta.data_inicio, ta.data_fim, ta.ativo,
+                           ta.created_at AS vinculo_created_at,
+                           ta.updated_at AS vinculo_updated_at,
+                           t.nome AS turma_nome, t.usuario_id,
+                           t.horario_inicio, t.horario_fim,
+                           t.tipo_recorrencia AS turma_tipo_recorrencia,
+                           t.dias_semana AS turma_dias_semana,
+                           t.dia_mes AS turma_dia_mes,
+                           t.data_inicio AS turma_data_inicio,
+                           t.data_fim AS turma_data_fim,
+                           t.created_at AS turma_created_at,
+                           al.nome AS aluno_nome, al.telefone,
+                           u.nome AS professor_nome
+                    FROM public.turmas_aluno ta
+                    INNER JOIN public.turmas t ON ta.turma_id = t.id
+                    INNER JOIN public.alunos al ON ta.aluno_id = al.id
+                    LEFT JOIN public.usuarios u ON t.usuario_id = u.id
+                    WHERE (
+                          ta.ativo = TRUE
+                          OR (ta.ativo = FALSE AND ta.tipo_recorrencia = 'reposicao' AND ta.data_inicio = ta.data_fim)
+                    )
+                      AND t.ativo = TRUE
+                      AND COALESCE(al.ativo, TRUE) = TRUE
+                      AND ta.data_inicio <= %s
+                      AND (ta.data_fim IS NULL OR ta.data_fim >= %s)
+                    ORDER BY t.horario_inicio, ta.id
+                    """,
+                    (amanha, hoje),
+                )
+                registros = cursor.fetchall() or []
+        finally:
+            connection.close()
+
+        reagendados_por_data = set()
+        for reg in registros:
+            if _eh_marcador_ocorrencia_reagendada(reg):
+                d_ex = normalizar_data(reg.get("data_inicio"), obrigatorio=False)
+                if d_ex is not None:
+                    reagendados_por_data.add((int(reg["turma_id"]), int(reg["aluno_id"]), d_ex))
+
+        elegiveis = []
+        for reg in registros:
+            if not reg.get("ativo", True):
+                continue
+
+            turma_dict = {
+                "ativo": True,
+                "tipo_recorrencia": reg.get("turma_tipo_recorrencia") or "semanal",
+                "dias_semana": reg.get("turma_dias_semana"),
+                "dia_mes": reg.get("turma_dia_mes"),
+                "data_inicio": reg.get("turma_data_inicio"),
+                "data_fim": reg.get("turma_data_fim"),
+            }
+            h_ini = normalizar_horario(reg["horario_inicio"])
+            h_fim = normalizar_horario(reg["horario_fim"])
+            tipo_reg = (reg.get("tipo_recorrencia") or "semanal").lower()
+
+            for data_alvo in datas_candidatas:
+                if not turma_ocorre_na_data(turma_dict, data_alvo):
+                    continue
+                if not aluno_programado_na_data(reg, data_alvo):
+                    continue
+                if (
+                    tipo_reg in TIPOS_RECORRENCIA_FIXA_ALUNO
+                    and (int(reg["turma_id"]), int(reg["aluno_id"]), data_alvo) in reagendados_por_data
+                ):
+                    continue
+
+                dt_aula = datetime.combine(data_alvo, h_ini, tzinfo=fuso)
+                expira_em = dt_aula - timedelta(hours=2)
+
+                if agora_ref >= expira_em or dt_aula > (agora_ref + timedelta(hours=24)):
+                    continue
+
+                dt_envio_24h = dt_aula - timedelta(hours=24)
+
+                timestamps_criacao = []
+                for campo_ts in ("vinculo_created_at", "vinculo_updated_at", "turma_created_at"):
+                    val_ts = reg.get(campo_ts)
+                    if val_ts is not None:
+                        try:
+                            timestamps_criacao.append(normalizar_datetime_sao_paulo(val_ts))
+                        except Exception:
+                            pass
+
+                momento_registro = max(timestamps_criacao) if timestamps_criacao else dt_envio_24h
+                instante_disparo = max(dt_envio_24h, momento_registro)
+
+                if not (inicio_janela < instante_disparo <= agora_ref):
+                    continue
+
+                telefone_limpo = "".join(
+                    c for c in str(reg.get("telefone") or "") if c.isdigit()
+                )
+                if len(telefone_limpo) in (10, 11):
+                    telefone_limpo = "55" + telefone_limpo
+
+                token = TokenReagendamentoService.gerar_token(
+                    aluno_id=int(reg["aluno_id"]),
+                    turma_aluno_id=int(reg["turma_aluno_id"]),
+                    expira_em=expira_em,
+                )
+                link = TokenReagendamentoService.montar_link_reagendamento(token)
+                motivo_envio = (
+                    "agendamento_menos_24h"
+                    if momento_registro > dt_envio_24h
+                    else "24h_antes"
+                )
+
+                elegiveis.append({
+                    "turma_aluno_id": int(reg["turma_aluno_id"]),
+                    "aluno_id": int(reg["aluno_id"]),
+                    "aluno_nome": reg["aluno_nome"],
+                    "telefone": telefone_limpo,
+                    "turma_id": int(reg["turma_id"]),
+                    "turma_nome": reg["turma_nome"],
+                    "professor_nome": reg.get("professor_nome") or f"Professor #{reg.get('usuario_id')}",
+                    "data": data_alvo.isoformat(),
+                    "horario_inicio": h_ini.strftime("%H:%M"),
+                    "horario_fim": h_fim.strftime("%H:%M"),
+                    "expira_em": expira_em.isoformat(),
+                    "token": token,
+                    "link": link,
+                    "tipo_aviso": "reagendamento_aula",
+                    "motivo_envio": motivo_envio,
+                })
+
+        return {
+            "data_referencia": agora_ref.date().isoformat(),
+            "horario_referencia": agora_ref.isoformat(),
+            "janela_minutos": janela_minutos,
+            "total": len(elegiveis),
+            "agendamentos": elegiveis,
+        }
