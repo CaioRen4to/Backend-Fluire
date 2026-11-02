@@ -3,6 +3,7 @@ from config.database import get_connection
 from models.auditoria_model import AuditoriaModel
 
 
+CAPACIDADE_MAXIMA_TURMA = 5
 TIPOS_RECORRENCIA_TURMA = ("diaria", "semanal", "mensal", "pontual")
 
 MAPA_DIAS_SEMANA = {
@@ -161,6 +162,8 @@ def _serializar_turma(row):
         return None
     dias = list(row.get("dias_semana")) if row.get("dias_semana") is not None else None
     nomes_dias = [NOMES_DIAS_SEMANA[d] for d in dias if 0 <= d <= 6] if dias else []
+    cap_raw = row.get("capacidade_maxima")
+    capacidade = min(int(cap_raw or CAPACIDADE_MAXIMA_TURMA), CAPACIDADE_MAXIMA_TURMA)
     return {
         "id": row["id"],
         "nome": row["nome"],
@@ -173,7 +176,7 @@ def _serializar_turma(row):
         "dia_mes": row.get("dia_mes"),
         "data_inicio": str(row["data_inicio"]) if row.get("data_inicio") else None,
         "data_fim": str(row["data_fim"]) if row.get("data_fim") else None,
-        "capacidade_maxima": row.get("capacidade_maxima", 7),
+        "capacidade_maxima": capacidade,
         "ativo": bool(row.get("ativo", True)),
         "created_by": row.get("created_by"),
         "updated_by": row.get("updated_by"),
@@ -224,10 +227,11 @@ class TurmasModel:
         dia_mes=None,
         data_inicio=None,
         data_fim=None,
-        capacidade_maxima=7,
+        capacidade_maxima=CAPACIDADE_MAXIMA_TURMA,
         ativo=True,
         usuario_logado_id=None,
     ):
+        capacidade_maxima = min(int(capacidade_maxima or CAPACIDADE_MAXIMA_TURMA), CAPACIDADE_MAXIMA_TURMA)
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
@@ -337,6 +341,7 @@ class TurmasModel:
         ativo=True,
         usuario_logado_id=None,
     ):
+        capacidade_maxima = min(int(capacidade_maxima or CAPACIDADE_MAXIMA_TURMA), CAPACIDADE_MAXIMA_TURMA)
         connection = get_connection()
         try:
             with connection.cursor() as cursor:

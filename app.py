@@ -18,6 +18,7 @@ from routes.dashboard_routes import dashboard_bp
 from routes.auditoria_routes import auditoria_bp
 from routes.turmas_routes import turmas_bp
 from routes.turmas_aluno_routes import turmas_aluno_bp
+from routes.reagendamento_routes import reagendamento_bp
 import os
 
 
@@ -60,6 +61,7 @@ def health():
 app.register_blueprint(alunos_bp)
 app.register_blueprint(turmas_bp)
 app.register_blueprint(turmas_aluno_bp)
+app.register_blueprint(reagendamento_bp)
 app.register_blueprint(usuarios_bp)
 app.register_blueprint(frequencias_bp)
 app.register_blueprint(financeiros_bp)

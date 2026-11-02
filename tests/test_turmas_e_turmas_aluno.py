@@ -108,7 +108,7 @@ class TurmasETurmasAlunoTest(unittest.TestCase):
             "horario_fim": "08:00",
             "tipo_recorrencia": "semanal",
             "dias_semana": [0, 2, 4],
-            "capacidade_maxima": 7,
+            "capacidade_maxima": 5,
             "ativo": True,
         }
         payload = {
@@ -125,7 +125,7 @@ class TurmasETurmasAlunoTest(unittest.TestCase):
         self.assertEqual(kwargs["horario_inicio"], "07:00")
         self.assertEqual(kwargs["horario_fim"], "08:00")
         self.assertEqual(kwargs["dias_semana"], [0, 2, 4])
-        self.assertEqual(kwargs["capacidade_maxima"], 7)
+        self.assertEqual(kwargs["capacidade_maxima"], 5)
 
     @patch.object(TurmasModel, "criar_turma")
     def test_post_turma_conflito_horario_retorna_409(self, mock_criar):
@@ -140,7 +140,7 @@ class TurmasETurmasAlunoTest(unittest.TestCase):
         }
         resp = self.client.post("/turmas", json=payload, headers=self.headers)
         self.assertEqual(resp.status_code, 409)
-        self.assertIn("Conflito de horário", resp.json["erro"])
+        self.assertIn("Conflito de horário", resp.get_json()["erro"])
 
     # 3. Testes de Conflito e Persistência no TurmasModel
     @patch("models.turmas_model.get_connection")
@@ -242,7 +242,7 @@ class TurmasETurmasAlunoTest(unittest.TestCase):
                 "dia_mes": None,
                 "data_inicio": date(2026, 10, 1),
                 "data_fim": None,
-                "capacidade_maxima": 7,
+                "capacidade_maxima": 5,
                 "ativo": True,
             }
         ]
@@ -295,11 +295,11 @@ class TurmasETurmasAlunoTest(unittest.TestCase):
 
         resp = self.client.get("/turmas/agenda?data=2026-10-26", headers=self.headers)
         self.assertEqual(resp.status_code, 200)
-        dados = resp.json
+        dados = resp.get_json()
         self.assertEqual(dados["total_turmas"], 1)
         turma_agenda = dados["turmas"][0]
         self.assertEqual(turma_agenda["vagas_ocupadas"], 2)
-        self.assertEqual(turma_agenda["vagas_disponiveis"], 5)
+        self.assertEqual(turma_agenda["vagas_disponiveis"], 3)
         self.assertFalse(turma_agenda["lotada"])
         nomes = [a["aluno_nome"] for a in turma_agenda["alunos"]]
         self.assertEqual(nomes, ["Maria Fixa Seg/Qui", "Ana Reposição"])
@@ -330,9 +330,10 @@ class TurmasETurmasAlunoTest(unittest.TestCase):
             headers=self.headers,
         )
         self.assertEqual(resp.status_code, 201)
-        self.assertEqual(resp.json["turma_id"], 1)
-        self.assertNotIn("aula_id", resp.json)
-        self.assertTrue(resp.json["presente"])
+        body = resp.get_json()
+        self.assertEqual(body["turma_id"], 1)
+        self.assertNotIn("aula_id", body)
+        self.assertTrue(body["presente"])
 
     @patch.object(TurmasAlunoModel, "resolver_agenda_por_data")
     def test_dashboard_proximas_aulas_usa_agenda_de_turmas(self, mock_agenda):
@@ -346,15 +347,15 @@ class TurmasETurmasAlunoTest(unittest.TestCase):
                 "horario_fim": "09:00",
                 "data": "2026-10-26",
                 "vagas_ocupadas": 4,
-                "vagas_disponiveis": 3,
-                "capacidade_maxima": 7,
+                "vagas_disponiveis": 1,
+                "capacidade_maxima": 5,
                 "lotada": False,
             }
         ]
         proximas = DashboardService.get_proximas_aulas()
         self.assertEqual(len(proximas), 1)
         self.assertEqual(proximas[0]["turma_id"], 7)
-        self.assertEqual(proximas[0]["students"], "4/7 alunos")
+        self.assertEqual(proximas[0]["students"], "4/5 alunos")
         self.assertEqual(proximas[0]["status"], "ativa")
 
 

@@ -1,7 +1,7 @@
 from config.database import get_connection
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 from models.turmas_aluno_model import TurmasAlunoModel
+from services.token_reagendamento_service import obter_fuso_sao_paulo
 
 
 class DashboardService:
@@ -32,7 +32,7 @@ class DashboardService:
 
     @staticmethod
     def get_proximas_aulas():
-        hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+        hoje = datetime.now(obter_fuso_sao_paulo()).date()
         agenda_turmas = TurmasAlunoModel.resolver_agenda_por_data(hoje) or []
         return [
             {
@@ -42,9 +42,9 @@ class DashboardService:
                 "teacher": f"Professor #{t.get('usuario_id', '')}",
                 "time": f"{t.get('horario_inicio', '')} - {t.get('horario_fim', '')}",
                 "date": str(t.get("data", hoje)),
-                "students": f"{t.get('vagas_ocupadas', 0)}/{t.get('capacidade_maxima', 7)} alunos",
+                "students": f"{t.get('vagas_ocupadas', 0)}/{t.get('capacidade_maxima', 5)} alunos",
                 "vagas_ocupadas": t.get("vagas_ocupadas", 0),
-                "vagas_disponiveis": t.get("vagas_disponiveis", 7),
+                "vagas_disponiveis": t.get("vagas_disponiveis", 5),
                 "status": "lotada" if t.get("lotada") else "ativa",
             }
             for t in agenda_turmas[:5]
@@ -70,7 +70,7 @@ class DashboardService:
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+                hoje = datetime.now(obter_fuso_sao_paulo()).date()
                 inicio_semana = hoje - timedelta(days=hoje.weekday())
                 fim_semana = inicio_semana + timedelta(days=7)
                 cursor.execute("""

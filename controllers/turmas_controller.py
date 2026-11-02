@@ -5,6 +5,7 @@ from flask_jwt_extended import jwt_required, get_jwt_identity
 from models.turmas_model import (
     TurmasModel,
     ConflitoHorarioTurmaError,
+    CAPACIDADE_MAXIMA_TURMA,
     TIPOS_RECORRENCIA_TURMA,
     normalizar_horario,
     calcular_horario_fim_padrao,
@@ -116,7 +117,10 @@ def _validar_payload_turma(dados, base_existente=None):
         dia_mes = None
 
     cap_raw = dados.get(
-        "capacidade_maxima", base_existente.get("capacidade_maxima", 7) if base_existente else 7
+        "capacidade_maxima",
+        base_existente.get("capacidade_maxima", CAPACIDADE_MAXIMA_TURMA)
+        if base_existente
+        else CAPACIDADE_MAXIMA_TURMA,
     )
     if isinstance(cap_raw, bool):
         raise ValueError("capacidade_maxima inválida")
@@ -124,8 +128,8 @@ def _validar_payload_turma(dados, base_existente=None):
         capacidade_maxima = int(cap_raw)
     except (TypeError, ValueError):
         raise ValueError("capacidade_maxima deve ser um número inteiro")
-    if capacidade_maxima < 1:
-        raise ValueError("capacidade_maxima deve ser maior ou igual a 1")
+    if capacidade_maxima < 1 or capacidade_maxima > CAPACIDADE_MAXIMA_TURMA:
+        raise ValueError(f"capacidade_maxima deve estar entre 1 e {CAPACIDADE_MAXIMA_TURMA}")
 
     ativo = dados.get("ativo", base_existente.get("ativo", True) if base_existente else True)
     if not isinstance(ativo, bool):
