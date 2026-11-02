@@ -307,7 +307,7 @@ class AvaliacoesModel:
                     FROM public.avaliacoes_alunos av
                     LEFT JOIN public.alunos a ON a.id = av.aluno_id
                     WHERE av.id = %s
-                    FOR UPDATE
+                    FOR UPDATE OF av
                     """,
                     (avaliacao_id,),
                 )

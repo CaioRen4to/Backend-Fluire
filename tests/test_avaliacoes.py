@@ -1,6 +1,6 @@
 import unittest
 from datetime import date
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from flask import Flask
 from flask_jwt_extended import JWTManager, create_access_token
 
@@ -25,6 +25,18 @@ class AvaliacoesEndpointsTest(unittest.TestCase):
         self.assertEqual(self.client.put("/avaliacoes/1", json={}).status_code, 401)
         self.assertEqual(self.client.get("/avaliacoes/1/imagem/antes").status_code, 401)
         self.assertEqual(self.client.delete("/avaliacoes/1").status_code, 401)
+
+    @patch("models.avaliacoes_model.get_connection")
+    def test_deletar_avaliacao_inexistente_retorna_404(self, conectar):
+        cursor = MagicMock()
+        cursor.fetchone.return_value = None
+        conectar.return_value.cursor.return_value.__enter__.return_value = cursor
+
+        resposta = self.client.delete("/avaliacoes/999999", headers=self.headers)
+
+        self.assertEqual(resposta.status_code, 404)
+        self.assertIn("FOR UPDATE OF av", cursor.execute.call_args.args[0])
+        cursor.execute.assert_called_once()
 
     @patch("controllers.avaliacoes_controller.AvaliacoesModel.criar_avaliacao")
     @patch("controllers.avaliacoes_controller.AppsScriptDriveService.sincronizar_avaliacao_no_drive")

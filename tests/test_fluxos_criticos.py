@@ -84,22 +84,31 @@ class UsuarioModelTest(unittest.TestCase):
     @patch("models.usuario_model.get_connection")
     def test_codigo_valido_retorna_usuario(self, conectar):
         conectar.return_value, cursor = self._conexao(
-            {"id": 7, "nome": "Teste", "email": "teste@example.com"}
+            {"id": 7, "nome": "Teste", "email": "teste@example.com", "recuperacao_id": 42}
         )
         resultado = usuario_model.UsuarioModel.validar_codigo_recuperacao(
             "teste@example.com", "123456"
         )
         self.assertEqual(resultado["id"], 7)
-        self.assertIn("nome, email", cursor.execute.call_args.args[0])
+        self.assertEqual(resultado["recuperacao_id"], 42)
+        self.assertIn("r.id AS recuperacao_id", cursor.execute.call_args.args[0])
 
     @patch("models.usuario_model.get_connection")
     def test_alterar_senha_invalida_codigo(self, conectar):
         conectar.return_value, cursor = self._conexao(None)
+        self.assertFalse(usuario_model.UsuarioModel.alterar_senha(7, "hash", 42))
+        cursor.execute.assert_called_once()
+        self.assertIn("FROM recuperacao_senha", cursor.execute.call_args.args[0])
+        conectar.return_value.rollback.assert_called_once()
+        conectar.return_value.commit.assert_not_called()
+
+    @patch("models.usuario_model.get_connection")
+    def test_alterar_senha_consume_codigo_valido(self, conectar):
+        conectar.return_value, cursor = self._conexao({"id": 42})
         cursor.rowcount = 1
-        self.assertTrue(usuario_model.UsuarioModel.alterar_senha(7, "hash"))
-        sql = cursor.execute.call_args.args[0]
-        self.assertIn("codigo_recuperacao = NULL", sql)
-        self.assertIn("codigo_expiracao = NULL", sql)
+        self.assertTrue(usuario_model.UsuarioModel.alterar_senha(7, "hash", 42))
+        self.assertIn("UPDATE recuperacao_senha SET usado = true", cursor.execute.call_args.args[0])
+        conectar.return_value.commit.assert_called_once()
 
     @patch("models.usuario_model.get_connection")
     def test_listagem_nao_seleciona_senha(self, conectar):

@@ -3,6 +3,8 @@ venv/
 env/
 ENV/
 .venv/
+pyvenv.cfg
+node_modules/
 
 # Environment Variables
 .env
@@ -35,6 +37,3 @@ upload/documentos/*
 *.swp
 *.swo
 .DS_Store
-
-# Ignore the .env file containing sensitive information
-.env    

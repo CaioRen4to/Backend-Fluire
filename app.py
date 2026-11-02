@@ -1,10 +1,6 @@
-# pyrefly: ignore[missing-import]
 from flask import Flask
-# pyrefly: ignore[missing-import]
 from flask_cors import CORS
-# pyrefly: ignore[missing-import]
 from dotenv import load_dotenv
-# pyrefly: ignore[missing-import]
 from flask_mail import Mail
 from extensions.jwt_config import init_jwt
 from extensions.limiter_config import init_limiter
@@ -20,6 +16,7 @@ from routes.turmas_routes import turmas_bp
 from routes.turmas_aluno_routes import turmas_aluno_bp
 from routes.avaliacoes_routes import avaliacoes_bp
 from pathlib import Path
+from routes.reagendamento_routes import reagendamento_bp
 import os
 
 
@@ -63,6 +60,7 @@ app.register_blueprint(alunos_bp)
 app.register_blueprint(turmas_bp)
 app.register_blueprint(turmas_aluno_bp)
 app.register_blueprint(avaliacoes_bp)
+app.register_blueprint(reagendamento_bp)
 app.register_blueprint(usuarios_bp)
 app.register_blueprint(frequencias_bp)
 app.register_blueprint(financeiros_bp)
