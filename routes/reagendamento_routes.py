@@ -7,6 +7,8 @@ from controllers.reagendamento_controller import (
     confirmar_reagendamento_controller,
     listar_reagendamentos_automacao_controller,
     gerar_link_reagendamento_automacao_controller,
+    registrar_envio_reagendamento_automacao_controller,
+    registrar_falha_reagendamento_automacao_controller,
 )
 
 reagendamento_bp = Blueprint("reagendamento_bp", __name__)
@@ -45,4 +47,20 @@ def listar_reagendamentos_automacao():
 @n8n_api_key_required
 def gerar_link_reagendamento_automacao():
     return gerar_link_reagendamento_automacao_controller()
+
+
+@reagendamento_bp.route("/automacoes/reagendamentos/enviado", methods=["POST"])
+@reagendamento_bp.route("/automacoes/reagendamentos/envios", methods=["POST"])
+@reagendamento_bp.route("/automacoes/reagendamentos/notificacoes/sucesso", methods=["POST"])
+@n8n_api_key_required
+def registrar_envio_reagendamento_automacao():
+    return registrar_envio_reagendamento_automacao_controller()
+
+
+@reagendamento_bp.route("/automacoes/reagendamentos/falha", methods=["POST"])
+@reagendamento_bp.route("/automacoes/reagendamentos/falhas", methods=["POST"])
+@reagendamento_bp.route("/automacoes/reagendamentos/notificacoes/falha", methods=["POST"])
+@n8n_api_key_required
+def registrar_falha_reagendamento_automacao():
+    return registrar_falha_reagendamento_automacao_controller()
 

@@ -358,6 +358,130 @@ class TurmasETurmasAlunoTest(unittest.TestCase):
         self.assertEqual(proximas[0]["students"], "4/5 alunos")
         self.assertEqual(proximas[0]["status"], "ativa")
 
+    @patch("models.turmas_aluno_model.get_connection")
+    def test_validar_capacidade_semanal_considera_reposicoes_e_marcadores_reagendados(self, mock_conn):
+        turma_row = {
+            "id": 1,
+            "nome": "Pilates 09h",
+            "horario_inicio": time(9, 0),
+            "horario_fim": time(10, 0),
+            "tipo_recorrencia": "semanal",
+            "dias_semana": [0],
+            "dia_mes": None,
+            "data_inicio": date(2026, 10, 1),
+            "data_fim": None,
+            "capacidade_maxima": 5,
+            "ativo": True,
+        }
+        existentes_com_reposicao = [
+            {"id": 1, "turma_id": 1, "aluno_id": 10, "tipo_recorrencia": "semanal", "dias_semana": [0], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True},
+            {"id": 2, "turma_id": 1, "aluno_id": 11, "tipo_recorrencia": "semanal", "dias_semana": [0], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True},
+            {"id": 3, "turma_id": 1, "aluno_id": 12, "tipo_recorrencia": "semanal", "dias_semana": [0], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True},
+            {"id": 4, "turma_id": 1, "aluno_id": 13, "tipo_recorrencia": "semanal", "dias_semana": [0], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True},
+            {"id": 5, "turma_id": 1, "aluno_id": 20, "tipo_recorrencia": "reposicao", "dias_semana": None, "data_inicio": date(2026, 11, 2), "data_fim": date(2026, 11, 2), "ativo": True},
+        ]
+        conn1, _ = self._mock_db(
+            fetchone_side_effect=[turma_row, {"id": 30}],
+            fetchall_side_effect=[existentes_com_reposicao],
+        )
+        mock_conn.return_value = conn1
+
+        with self.assertRaises(CapacidadeTurmaExcedidaError):
+            TurmasAlunoModel.associar_aluno_a_turma(
+                turma_id=1,
+                aluno_id=30,
+                tipo_recorrencia="semanal",
+                dias_semana=[0],
+                data_inicio=date(2026, 11, 2),
+            )
+
+        existentes_com_vaga_liberada = [
+            {"id": 1, "turma_id": 1, "aluno_id": 10, "tipo_recorrencia": "semanal", "dias_semana": [0], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True},
+            {"id": 2, "turma_id": 1, "aluno_id": 11, "tipo_recorrencia": "semanal", "dias_semana": [0], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True},
+            {"id": 3, "turma_id": 1, "aluno_id": 12, "tipo_recorrencia": "semanal", "dias_semana": [0], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True},
+            {"id": 4, "turma_id": 1, "aluno_id": 13, "tipo_recorrencia": "semanal", "dias_semana": [0], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True},
+            {"id": 5, "turma_id": 1, "aluno_id": 14, "tipo_recorrencia": "semanal", "dias_semana": [0], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True},
+            {"id": 6, "turma_id": 1, "aluno_id": 10, "tipo_recorrencia": "reposicao", "dias_semana": None, "data_inicio": date(2026, 11, 2), "data_fim": date(2026, 11, 2), "ativo": False},
+        ]
+        criado_row = {
+            "id": 99,
+            "turma_id": 1,
+            "aluno_id": 30,
+            "tipo_recorrencia": "semanal",
+            "dias_semana": [0],
+            "dia_mes": None,
+            "data_inicio": date(2026, 11, 2),
+            "data_fim": date(2026, 11, 2),
+            "ativo": True,
+            "created_by": 1,
+            "updated_by": None,
+            "created_at": "2026-11-01T10:00:00",
+            "updated_at": "2026-11-01T10:00:00",
+        }
+        conn2, _ = self._mock_db(
+            fetchone_side_effect=[turma_row, {"id": 30}, criado_row],
+            fetchall_side_effect=[existentes_com_vaga_liberada],
+        )
+        mock_conn.return_value = conn2
+
+        res = TurmasAlunoModel.associar_aluno_a_turma(
+            turma_id=1,
+            aluno_id=30,
+            tipo_recorrencia="semanal",
+            dias_semana=[0],
+            data_inicio=date(2026, 11, 2),
+            data_fim=date(2026, 11, 2),
+        )
+        self.assertEqual(res["id"], 99)
+        conn2.commit.assert_called_once()
+
+    @patch("models.turmas_aluno_model.get_connection")
+    def test_atualizar_vinculo_turma_aluno_bloqueia_turma_for_update_em_ordem_consistente(self, mock_conn):
+        ref_row = {"id": 42, "turma_id": 1, "aluno_id": 10}
+        turma_row = {"id": 1, "nome": "Pilates 09h", "capacidade_maxima": 5, "dias_semana": [0, 3], "dia_mes": None}
+        atualizado_row = {
+            "id": 42,
+            "turma_id": 1,
+            "aluno_id": 10,
+            "tipo_recorrencia": "semanal",
+            "dias_semana": [0, 3],
+            "dia_mes": None,
+            "data_inicio": date(2026, 11, 2),
+            "data_fim": None,
+            "ativo": True,
+            "created_by": 1,
+            "updated_by": 1,
+            "created_at": "2026-10-01T10:00:00",
+            "updated_at": "2026-11-01T10:00:00",
+        }
+        conn, cursor = self._mock_db(
+            fetchone_side_effect=[ref_row, turma_row, ref_row, atualizado_row],
+            fetchall_side_effect=[[]],
+        )
+        mock_conn.return_value = conn
+
+        res = TurmasAlunoModel.atualizar_vinculo_turma_aluno(
+            vinculo_id=42,
+            tipo_recorrencia="semanal",
+            dias_semana=[0, 3],
+            dia_mes=None,
+            data_inicio=date(2026, 11, 2),
+            data_fim=None,
+            ativo=True,
+            usuario_logado_id=1,
+        )
+        self.assertEqual(res["id"], 42)
+        conn.commit.assert_called_once()
+
+        sqls = [" ".join(c.args[0].strip().split()) for c in cursor.execute.call_args_list]
+        idx_lock_turma = next(
+            i for i, s in enumerate(sqls) if "FROM public.turmas" in s and "FOR UPDATE" in s
+        )
+        idx_lock_vinculo = next(
+            i for i, s in enumerate(sqls) if "FROM public.turmas_aluno WHERE id = %s FOR UPDATE" in s
+        )
+        self.assertLess(idx_lock_turma, idx_lock_vinculo)
+
 
 if __name__ == "__main__":
     unittest.main()
