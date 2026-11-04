@@ -18,10 +18,12 @@ from routes.dashboard_routes import dashboard_bp
 from routes.auditoria_routes import auditoria_bp
 from routes.turmas_routes import turmas_bp
 from routes.turmas_aluno_routes import turmas_aluno_bp
+from routes.avaliacoes_routes import avaliacoes_bp
+from pathlib import Path
 import os
 
 
-load_dotenv()
+load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=True)
 app = Flask(__name__)
 app.url_map.strict_slashes = False
 app.json = FluireJSONProvider(app)
@@ -60,6 +62,7 @@ def health():
 app.register_blueprint(alunos_bp)
 app.register_blueprint(turmas_bp)
 app.register_blueprint(turmas_aluno_bp)
+app.register_blueprint(avaliacoes_bp)
 app.register_blueprint(usuarios_bp)
 app.register_blueprint(frequencias_bp)
 app.register_blueprint(financeiros_bp)
