@@ -32,7 +32,7 @@ CORS(app)
 @app.before_request
 def registrar_inicio_requisicao():
     g.inicio_requisicao = perf_counter()
-    app.logger.info("HTTP início %s %s", request.method, request.path)
+    app.logger.info("HTTP início %s %s", request.method, request.url_rule.rule if request.url_rule else "<sem rota>")
 
 
 @app.after_request
@@ -42,7 +42,7 @@ def registrar_fim_requisicao(response):
     app.logger.info(
         "HTTP fim %s %s status=%s duração_ms=%s",
         request.method,
-        request.path,
+        request.url_rule.rule if request.url_rule else "<sem rota>",
         response.status_code,
         duracao_ms,
     )

@@ -204,12 +204,12 @@ class TurmasETurmasAlunoTest(unittest.TestCase):
             "dia_mes": None,
             "data_inicio": date(2026, 10, 1),
             "data_fim": None,
-            "capacidade_maxima": 2,
+            "capacidade_maxima": 5,
             "ativo": True,
         }
         existentes = [
-            {"id": 1, "aluno_id": 10, "tipo_recorrencia": "semanal", "dias_semana": [0, 3], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True},
-            {"id": 2, "aluno_id": 11, "tipo_recorrencia": "semanal", "dias_semana": [0, 3], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True},
+            {"id": i, "aluno_id": i + 9, "tipo_recorrencia": "semanal", "dias_semana": [0, 3], "data_inicio": date(2026, 10, 1), "data_fim": None, "ativo": True}
+            for i in range(1, 6)
         ]
         conn, cursor = self._mock_db(
             fetchone_side_effect=[turma_row, {"id": 12}],
@@ -222,7 +222,7 @@ class TurmasETurmasAlunoTest(unittest.TestCase):
                 turma_id=1,
                 aluno_id=12,
                 tipo_recorrencia="semanal",
-                dias_semana=[0],  # Tenta entrar na segunda-feira já com 2/2 alunos
+                dias_semana=[0],  # Tenta entrar na segunda-feira já com 5/5 alunos
                 data_inicio=date(2026, 10, 26),
             )
         conn.rollback.assert_called_once()
