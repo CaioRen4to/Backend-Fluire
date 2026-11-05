@@ -11,5 +11,7 @@ load_dotenv(Path(__file__).resolve().parent.parent / '.env')
 def get_connection() -> Any:
     return psycopg2.connect(
         os.getenv('DATABASE_URL'),
-        cursor_factory=psycopg2.extras.RealDictCursor
+        cursor_factory=psycopg2.extras.RealDictCursor,
+        connect_timeout=10,
+        options='-c statement_timeout=25000 -c lock_timeout=10000',
     )

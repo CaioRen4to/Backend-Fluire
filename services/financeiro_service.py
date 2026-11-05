@@ -235,6 +235,43 @@ class FinanceiroService:
         )
 
     @staticmethod
+    def atualizar_lancamento_service(lancamento_id, dados, usuario_id):
+        if type(lancamento_id) is not int or lancamento_id <= 0:
+            raise ErroFinanceiro("lancamento_id inválido", 400)
+
+        if not isinstance(dados, dict):
+            raise ErroFinanceiro("Envie um JSON válido")
+
+        tipo = dados.get("tipo")
+        if tipo not in ("entrada", "saida"):
+            raise ErroFinanceiro("tipo deve ser entrada ou saida")
+
+        descricao = dados.get("descricao")
+        if not isinstance(descricao, str) or not descricao.strip():
+            raise ErroFinanceiro("descricao é obrigatória")
+
+        valor = FinanceiroService._valor_monetario(dados.get("valor"))
+        data_prevista = FinanceiroService._data_iso(
+            dados.get("data_prevista"), "data_prevista"
+        )
+
+        return FinanceiroModel.atualizar_lancamento(
+            lancamento_id, tipo, descricao.strip(), valor, data_prevista, usuario_id
+        )
+
+    @staticmethod
+    def excluir_lancamento_service(lancamento_id, usuario_id):
+        if type(lancamento_id) is not int or lancamento_id <= 0:
+            raise ErroFinanceiro("lancamento_id inválido", 400)
+        return FinanceiroModel.excluir_lancamento(lancamento_id, usuario_id)
+
+    @staticmethod
+    def excluir_mensalidade_service(mensalidade_id, usuario_id):
+        if type(mensalidade_id) is not int or mensalidade_id <= 0:
+            raise ErroFinanceiro("mensalidade_id inválido", 400)
+        return FinanceiroModel.excluir_mensalidade(mensalidade_id, usuario_id)
+
+    @staticmethod
     def resumo_financeiro_service(inicio_texto):
         if inicio_texto is None:
             inicio_texto = datetime.now(
@@ -304,9 +341,8 @@ class FinanceiroService:
                 "data"
             )
 
-        # Uma cobrança somente no primeiro dia após o vencimento.
-        vencimento_atrasado = data_referencia - timedelta(days=1)
-        cobrancas = FinanceiroModel.listar_cobrancas_automacao(vencimento_atrasado)
+        # Uma cobrança somente na data exata do vencimento.
+        cobrancas = FinanceiroModel.listar_cobrancas_automacao(data_referencia)
 
         resultado = []
 

@@ -1,7 +1,7 @@
 from datetime import date, datetime, timedelta
 from config.database import get_connection
 from models.turmas_model import (
-    CAPACIDADE_MAXIMA_TURMA,
+    CAPACIDADE_PADRAO_TURMA,
     NOMES_DIAS_SEMANA,
     normalizar_data,
     normalizar_horario,
@@ -211,8 +211,7 @@ class TurmasAlunoModel:
 
     @staticmethod
     def _obter_capacidade_turma(turma):
-        cap_raw = turma.get("capacidade_maxima") if isinstance(turma, dict) else None
-        return min(int(cap_raw or CAPACIDADE_MAXIMA_TURMA), CAPACIDADE_MAXIMA_TURMA)
+        return CAPACIDADE_PADRAO_TURMA
 
     @staticmethod
     def _validar_capacidade_cursor(cursor, turma, novo_vinculo, ignorar_vinculo_id=None):
@@ -1517,3 +1516,4 @@ class TurmasAlunoModel:
             raise
         finally:
             connection.close()
+

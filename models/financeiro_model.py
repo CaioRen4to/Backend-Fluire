@@ -1,4 +1,5 @@
 from config.database import get_connection
+from models.auditoria_model import AuditoriaModel
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -441,7 +442,146 @@ class FinanceiroModel:
             connection.close()
             
     @staticmethod
-    def listar_cobrancas_automacao(vencimento_atrasado):
+    def atualizar_lancamento(lancamento_id, tipo, descricao, valor, data_prevista, usuario_id=None):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    SELECT id, tipo, descricao, valor, data_prevista, situacao
+                    FROM public.lancamentos_avulsos
+                    WHERE id = %s
+                    FOR UPDATE
+                """, (lancamento_id,))
+                atual = cursor.fetchone()
+
+                if atual is None:
+                    raise ErroFinanceiro("Lançamento não encontrado", 404)
+                if atual["situacao"] == "cancelado":
+                    raise ErroFinanceiro("Lançamento cancelado não pode ser editado", 409)
+
+                cursor.execute("""
+                    UPDATE public.lancamentos_avulsos
+                    SET tipo = %s,
+                        descricao = %s,
+                        valor = %s,
+                        data_prevista = %s
+                    WHERE id = %s
+                    RETURNING *
+                """, (tipo, descricao, valor, data_prevista, lancamento_id))
+                resultado = cursor.fetchone()
+
+                AuditoriaModel.registrar_no_cursor(
+                    cursor,
+                    "lancamento",
+                    "edicao",
+                    lancamento_id,
+                    f"Lançamento editado: {descricao}",
+                    f"Valor: R$ {valor}",
+                    usuario_id
+                )
+
+            connection.commit()
+            return resultado
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    @staticmethod
+    def excluir_lancamento(lancamento_id, usuario_id=None):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    SELECT id, descricao, valor, situacao
+                    FROM public.lancamentos_avulsos
+                    WHERE id = %s
+                    FOR UPDATE
+                """, (lancamento_id,))
+                atual = cursor.fetchone()
+
+                if atual is None or atual["situacao"] == "cancelado":
+                    raise ErroFinanceiro("Lançamento não encontrado", 404)
+
+                cursor.execute("""
+                    UPDATE public.lancamentos_avulsos
+                    SET situacao = 'cancelado'
+                    WHERE id = %s
+                    RETURNING id
+                """, (lancamento_id,))
+
+                AuditoriaModel.registrar_no_cursor(
+                    cursor,
+                    "lancamento",
+                    "exclusao",
+                    lancamento_id,
+                    f"Lançamento excluído: {atual['descricao']}",
+                    f"Valor: R$ {atual['valor']}",
+                    usuario_id
+                )
+
+            connection.commit()
+            return {"mensagem": "Lançamento excluído com sucesso", "id": lancamento_id}
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    @staticmethod
+    def excluir_mensalidade(mensalidade_id, usuario_id=None):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    SELECT m.id, m.aluno_id, a.nome AS aluno_nome, m.competencia, m.valor, m.situacao
+                    FROM public.mensalidades m
+                    JOIN public.alunos a ON a.id = m.aluno_id
+                    WHERE m.id = %s
+                    FOR UPDATE
+                """, (mensalidade_id,))
+                atual = cursor.fetchone()
+
+                if atual is None or atual["situacao"] != "ativa":
+                    raise ErroFinanceiro("Mensalidade não encontrada", 404)
+
+                cursor.execute("""
+                    SELECT 1 FROM public.pagamento_mensalidades
+                    WHERE mensalidade_id = %s
+                    LIMIT 1
+                """, (mensalidade_id,))
+                if cursor.fetchone() is not None:
+                    raise ErroFinanceiro("Esta mensalidade possui pagamentos vinculados e não pode ser excluída", 409)
+
+                cursor.execute("""
+                    UPDATE public.mensalidades
+                    SET situacao = 'cancelada'
+                    WHERE id = %s
+                    RETURNING id
+                """, (mensalidade_id,))
+
+                competencia_str = atual["competencia"].isoformat() if hasattr(atual["competencia"], "isoformat") else str(atual["competencia"])
+                AuditoriaModel.registrar_no_cursor(
+                    cursor,
+                    "mensalidade",
+                    "exclusao",
+                    mensalidade_id,
+                    f"Mensalidade cancelada - {atual['aluno_nome']}",
+                    f"Competência: {competencia_str}",
+                    usuario_id
+                )
+
+            connection.commit()
+            return {"mensagem": "Mensalidade cancelada com sucesso", "id": mensalidade_id}
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    @staticmethod
+    def listar_cobrancas_automacao(data_referencia):
             connection = get_connection()
     
             try:
@@ -515,7 +655,7 @@ class FinanceiroModel:
                                 0
                             ) AS saldo,
     
-                            'atraso' AS tipo_aviso
+                            'vencimento' AS tipo_aviso
     
                         FROM resumo
     
@@ -525,7 +665,7 @@ class FinanceiroModel:
                             vencimento,
                             aluno_nome,
                             mensalidade_id
-                    """, (vencimento_atrasado,))
+                    """, (data_referencia,))
     
                     return cursor.fetchall()
     

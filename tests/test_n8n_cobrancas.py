@@ -41,11 +41,11 @@ class CobrancasN8nTest(unittest.TestCase):
                 self.assertEqual(self.client.get(self.path, query_string={'data': value}, headers=self.headers).status_code, 400)
         self.model.assert_not_called()
 
-    def test_data_consulta_define_somente_primeiro_dia_atraso(self):
+    def test_data_consulta_somente_o_dia_de_vencimento(self):
         response = self.client.get(self.path, query_string={'data': '2026-10-01'}, headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {'data_referencia': '2026-10-01', 'total': 0, 'cobrancas': []})
-        self.model.assert_called_once_with(date(2026, 9, 30))
+        self.model.assert_called_once_with(date(2026, 10, 1))
 
     def test_hoje_considera_fuso_sao_paulo(self):
         with patch('services.financeiro_service.datetime') as clock:
@@ -58,9 +58,9 @@ class CobrancasN8nTest(unittest.TestCase):
         self.model.return_value = [{
             'mensalidade_id': 10, 'aluno_id': 1, 'aluno_nome': 'Aluno de teste',
             'telefone': '(11) 99999-0000', 'plano_id': 2, 'plano_nome': 'Plano teste',
-            'competencia': date(2026, 10, 1), 'vencimento': date(2026, 9, 30),
+            'competencia': date(2026, 10, 1), 'vencimento': date(2026, 10, 1),
             'valor': Decimal('200.00'), 'valor_pago': Decimal('50.00'),
-            'saldo': Decimal('150.00'), 'tipo_aviso': 'atraso'
+            'saldo': Decimal('150.00'), 'tipo_aviso': 'vencimento'
         }]
         response = self.client.get(self.path, query_string={'data': '2026-10-01'}, headers=self.headers)
         self.assertEqual(response.status_code, 200)
@@ -68,7 +68,7 @@ class CobrancasN8nTest(unittest.TestCase):
         self.assertEqual(body['total'], 1)
         self.assertEqual(body['cobrancas'][0]['telefone'], '5511999990000')
         self.assertEqual(body['cobrancas'][0]['saldo'], '150.00')
-        self.assertEqual(body['cobrancas'][0]['vencimento'], '2026-09-30')
+        self.assertEqual(body['cobrancas'][0]['vencimento'], '2026-10-01')
 
     def test_erro_banco_nao_expoe_detalhes(self):
         self.model.side_effect = RuntimeError('detalhe-interno-de-teste')

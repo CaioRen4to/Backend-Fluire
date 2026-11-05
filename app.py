@@ -1,4 +1,4 @@
-from flask import Flask
+from flask import Flask, g, request
 from flask_cors import CORS
 from dotenv import load_dotenv
 from flask_mail import Mail
@@ -18,13 +18,35 @@ from routes.avaliacoes_routes import avaliacoes_bp
 from pathlib import Path
 from routes.reagendamento_routes import reagendamento_bp
 import os
+from time import perf_counter
 
 
 load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=True)
 app = Flask(__name__)
 app.url_map.strict_slashes = False
 app.json = FluireJSONProvider(app)
+app.logger.setLevel("INFO")
 CORS(app)
+
+
+@app.before_request
+def registrar_inicio_requisicao():
+    g.inicio_requisicao = perf_counter()
+    app.logger.info("HTTP início %s %s", request.method, request.path)
+
+
+@app.after_request
+def registrar_fim_requisicao(response):
+    inicio = getattr(g, "inicio_requisicao", None)
+    duracao_ms = round((perf_counter() - inicio) * 1000) if inicio is not None else None
+    app.logger.info(
+        "HTTP fim %s %s status=%s duração_ms=%s",
+        request.method,
+        request.path,
+        response.status_code,
+        duracao_ms,
+    )
+    return response
 
 # configurações do JWT
 app.config.from_object(Config)

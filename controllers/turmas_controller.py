@@ -1,11 +1,11 @@
 from datetime import date
 # pyrefly: ignore[missing-import]
-from flask import request, jsonify
+from flask import request, jsonify, current_app
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from models.turmas_model import (
     TurmasModel,
+    CAPACIDADE_PADRAO_TURMA,
     ConflitoHorarioTurmaError,
-    CAPACIDADE_MAXIMA_TURMA,
     TIPOS_RECORRENCIA_TURMA,
     normalizar_horario,
     calcular_horario_fim_padrao,
@@ -116,20 +116,7 @@ def _validar_payload_turma(dados, base_existente=None):
     else:
         dia_mes = None
 
-    cap_raw = dados.get(
-        "capacidade_maxima",
-        base_existente.get("capacidade_maxima", CAPACIDADE_MAXIMA_TURMA)
-        if base_existente
-        else CAPACIDADE_MAXIMA_TURMA,
-    )
-    if isinstance(cap_raw, bool):
-        raise ValueError("capacidade_maxima inválida")
-    try:
-        capacidade_maxima = int(cap_raw)
-    except (TypeError, ValueError):
-        raise ValueError("capacidade_maxima deve ser um número inteiro")
-    if capacidade_maxima < 1 or capacidade_maxima > CAPACIDADE_MAXIMA_TURMA:
-        raise ValueError(f"capacidade_maxima deve estar entre 1 e {CAPACIDADE_MAXIMA_TURMA}")
+    capacidade_maxima = CAPACIDADE_PADRAO_TURMA
 
     ativo = dados.get("ativo", base_existente.get("ativo", True) if base_existente else True)
     if not isinstance(ativo, bool):
@@ -168,6 +155,7 @@ def criar_turma_controller():
     except ConflitoHorarioTurmaError as e:
         return jsonify({"erro": str(e)}), 409
     except Exception:
+        current_app.logger.exception("Erro interno ao criar turma")
         return jsonify({"erro": "Erro interno ao criar turma"}), 500
 
 
@@ -247,3 +235,4 @@ def consultar_agenda_turmas_controller():
         }), 200
     except Exception:
         return jsonify({"erro": "Erro interno ao consultar agenda de turmas"}), 500
+

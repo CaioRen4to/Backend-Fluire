@@ -162,6 +162,48 @@ def realizar_lancamento_controller(lancamento_id):
         current_app.logger.exception("Erro ao realizar lançamento")
         return jsonify({"erro": "Não foi possível realizar o lançamento"}), 500
     
+def atualizar_lancamento_controller(lancamento_id):
+    try:
+        resultado = FinanceiroService.atualizar_lancamento_service(
+            lancamento_id,
+            request.get_json(silent=True),
+            usuario_financeiro_logado()
+        )
+        return jsonify(resultado), 200
+    except ErroFinanceiro as erro:
+        return jsonify({"erro": str(erro)}), erro.status
+    except Exception:
+        current_app.logger.exception("Erro ao atualizar lançamento")
+        return jsonify({"erro": "Não foi possível atualizar o lançamento"}), 500
+
+
+def excluir_lancamento_controller(lancamento_id):
+    try:
+        resultado = FinanceiroService.excluir_lancamento_service(
+            lancamento_id,
+            usuario_financeiro_logado()
+        )
+        return jsonify(resultado), 200
+    except ErroFinanceiro as erro:
+        return jsonify({"erro": str(erro)}), erro.status
+    except Exception:
+        current_app.logger.exception("Erro ao excluir lançamento")
+        return jsonify({"erro": "Não foi possível excluir o lançamento"}), 500
+
+
+def excluir_mensalidade_controller(mensalidade_id):
+    try:
+        resultado = FinanceiroService.excluir_mensalidade_service(
+            mensalidade_id,
+            usuario_financeiro_logado()
+        )
+        return jsonify(resultado), 200
+    except ErroFinanceiro as erro:
+        return jsonify({"erro": str(erro)}), erro.status
+    except Exception:
+        current_app.logger.exception("Erro ao excluir mensalidade")
+        return jsonify({"erro": "Não foi possível excluir a mensalidade"}), 500
+
 def resumo_financeiro_controller():
     try:
         resultado = FinanceiroService.resumo_financeiro_service(

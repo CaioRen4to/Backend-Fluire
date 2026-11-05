@@ -37,6 +37,35 @@ def reservar_cobranca_controller():
         return jsonify(erro='Não foi possível reservar o aviso.'), 503
 
 
+def revalidar_cobranca_controller(reserva_id):
+    try:
+        _, execution_id = _dados()
+        autorizado = CobrancaEnvioModel.revalidar(reserva_id, execution_id)
+        # True é autorização consumível uma única vez; respostas posteriores são false.
+        return jsonify(autorizado=autorizado), 200
+    except ValueError as error:
+        return jsonify(erro=str(error)), 400
+    except Exception:
+        current_app.logger.error('Falha ao revalidar aviso de mensalidade.')
+        return jsonify(erro='Não foi possível revalidar o aviso.'), 503
+
+
+def registrar_falha_cobranca_controller(reserva_id):
+    try:
+        dados, execution_id = _dados()
+        motivo = dados.get('motivo')
+        if motivo not in ('timeout', 'erro_api', 'resposta_ambigua', 'falha_fluxo'):
+            raise ValueError('motivo inválido.')
+        if not CobrancaEnvioModel.registrar_falha(reserva_id, execution_id, motivo):
+            return jsonify(erro='Reserva incompatível ou finalizada.'), 409
+        return jsonify(status='falha_ambigua'), 200
+    except ValueError as error:
+        return jsonify(erro=str(error)), 400
+    except Exception:
+        current_app.logger.error('Falha ao registrar falha do aviso.')
+        return jsonify(erro='Não foi possível registrar a falha.'), 503
+
+
 def registrar_aceite_cobranca_controller(reserva_id):
     try:
         dados, execution_id = _dados()

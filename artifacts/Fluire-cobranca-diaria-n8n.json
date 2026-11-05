@@ -1,0 +1,178 @@
+{
+  "name": "Fluire - Cobrança diária WhatsApp",
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [{ "field": "cronExpression", "expression": "0 8 * * *" }] } },
+      "id": "schedule-8h",
+      "name": "Todos os dias às 08h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-900, 0]
+    },
+    {
+      "parameters": { "inputSource": "passthrough" },
+      "id": "execute-workflow-trigger",
+      "name": "Gatilho técnico de validação",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [-900, 160]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.FLUIRE_BACKEND_URL + '/automacoes/mensalidades/cobrancas' }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-N8N-API-KEY", "value": "={{ $env.FLUIRE_N8N_API_KEY }}" }] },
+        "options": { "timeout": 30000 }
+      },
+      "id": "listar-cobrancas",
+      "name": "Listar cobranças elegíveis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-680, 0]
+    },
+    {
+      "parameters": { "fieldToSplitOut": "cobrancas", "options": {} },
+      "id": "separar-cobrancas",
+      "name": "Uma cobrança por item",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [-460, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.FLUIRE_BACKEND_URL + '/automacoes/mensalidades/cobrancas/reservas' }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-N8N-API-KEY", "value": "={{ $env.FLUIRE_N8N_API_KEY }}" }] },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ execution_id: 'n8n_' + $execution.id, mensalidade_id: $json.mensalidade_id }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "reservar",
+      "name": "Reservar cobrança do dia",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-240, 0]
+    },
+    {
+      "parameters": { "conditions": { "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" }, "conditions": [{ "leftValue": "={{ $json.reservado }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }], "combinator": "and" }, "options": {} },
+      "id": "if-reservada",
+      "name": "Reserva obtida?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-20, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.FLUIRE_BACKEND_URL + '/automacoes/mensalidades/cobrancas/envios/' + $json.reserva_id + '/revalidacao' }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-N8N-API-KEY", "value": "={{ $env.FLUIRE_N8N_API_KEY }}" }] },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ execution_id: $json.execution_id }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "revalidar",
+      "name": "Revalidar antes do envio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [200, -80]
+    },
+    {
+      "parameters": { "conditions": { "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" }, "conditions": [{ "leftValue": "={{ $json.autorizado }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }], "combinator": "and" }, "options": {} },
+      "id": "if-autorizada",
+      "name": "Envio autorizado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [420, -80]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "/home/node/.n8n/logo-fluire.png",
+        "options": {}
+      },
+      "id": "ler-logo-fluire",
+      "name": "Ler logo Fluire",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [640, -160]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.EVOLUTION_API_URL + '/message/sendMedia/fluire-local' }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "apikey", "value": "={{ $env.EVOLUTION_API_KEY }}" }] },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ number: (() => { const telefone = $('Reservar cobrança do dia').item.json.cobranca.telefone.replace(/\\D/g, ''); return telefone.startsWith('55') ? telefone : '55' + telefone; })(), mediatype: 'image', mimetype: 'image/png', fileName: 'logo-fluire.png', media: $binary.data.data, caption: '💧 *FLUIRE*\\n_Cuidando do seu ritmo, dentro e fora dos treinos._\\n\\nOlá, *' + $('Reservar cobrança do dia').item.json.cobranca.aluno_nome + '*! Tudo bem?\\n\\nIdentificamos que sua mensalidade do plano *' + $('Reservar cobrança do dia').item.json.cobranca.plano_nome + '*, com vencimento em *' + $('Reservar cobrança do dia').item.json.cobranca.vencimento + '*, possui saldo pendente de *R$ ' + $('Reservar cobrança do dia').item.json.cobranca.saldo.replace('.', ',') + '*.\\n\\n🔑 *Chave PIX demonstrativa:*\\n`financeiro@pix.fluire.invalid`\\n\\nApós o pagamento, envie o comprovante para nossa equipe. Caso já tenha realizado o pagamento, desconsidere esta mensagem.\\n\\nAtenciosamente,\\n*Equipe Fluire*' }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "evolution-enviar",
+      "name": "Enviar pela Evolution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [860, -160],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.FLUIRE_BACKEND_URL + '/automacoes/mensalidades/cobrancas/envios/' + $('Reservar cobrança do dia').item.json.reserva_id + '/aceite' }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-N8N-API-KEY", "value": "={{ $env.FLUIRE_N8N_API_KEY }}" }] },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ execution_id: $('Reservar cobrança do dia').item.json.execution_id, message_id: $json.key?.id || $json.messageId || $json.id }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "registrar-aceite",
+      "name": "Registrar aceite da Evolution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, -160]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.FLUIRE_BACKEND_URL + '/automacoes/mensalidades/cobrancas/envios/' + $('Reservar cobrança do dia').item.json.reserva_id + '/falha' }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "X-N8N-API-KEY", "value": "={{ $env.FLUIRE_N8N_API_KEY }}" }] },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ execution_id: $('Reservar cobrança do dia').item.json.execution_id, motivo: 'erro_api' }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "registrar-falha",
+      "name": "Registrar falha ambígua",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 20]
+    }
+  ],
+  "connections": {
+    "Todos os dias às 08h": { "main": [[{ "node": "Listar cobranças elegíveis", "type": "main", "index": 0 }]] },
+    "Gatilho técnico de validação": { "main": [[{ "node": "Listar cobranças elegíveis", "type": "main", "index": 0 }]] },
+    "Listar cobranças elegíveis": { "main": [[{ "node": "Uma cobrança por item", "type": "main", "index": 0 }]] },
+    "Uma cobrança por item": { "main": [[{ "node": "Reservar cobrança do dia", "type": "main", "index": 0 }]] },
+    "Reservar cobrança do dia": { "main": [[{ "node": "Reserva obtida?", "type": "main", "index": 0 }]] },
+    "Reserva obtida?": { "main": [[{ "node": "Revalidar antes do envio", "type": "main", "index": 0 }], []] },
+    "Revalidar antes do envio": { "main": [[{ "node": "Envio autorizado?", "type": "main", "index": 0 }]] },
+    "Envio autorizado?": { "main": [[{ "node": "Ler logo Fluire", "type": "main", "index": 0 }], []] },
+    "Ler logo Fluire": { "main": [[{ "node": "Enviar pela Evolution", "type": "main", "index": 0 }]] },
+    "Enviar pela Evolution": { "main": [[{ "node": "Registrar aceite da Evolution", "type": "main", "index": 0 }], [{ "node": "Registrar falha ambígua", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "timezone": "America/Sao_Paulo" },
+  "active": false,
+  "versionId": "81c027c9-91e9-4d44-9380-a6fe94a3e6d3",
+  "meta": { "templateCredsSetupCompleted": true },
+  "tags": []
+}

@@ -88,6 +88,23 @@ def listar_lancamentos():
 def realizar_lancamento(lancamento_id):
     return realizar_lancamento_controller(lancamento_id)
 
+@financeiros_bp.route("/financeiro/lancamentos/<int:lancamento_id>", methods=["PUT"])
+@jwt_required()
+def atualizar_lancamento(lancamento_id):
+    return atualizar_lancamento_controller(lancamento_id)
+
+
+@financeiros_bp.route("/financeiro/lancamentos/<int:lancamento_id>", methods=["DELETE"])
+@jwt_required()
+def excluir_lancamento(lancamento_id):
+    return excluir_lancamento_controller(lancamento_id)
+
+
+@financeiros_bp.route("/financeiro/mensalidades/<int:mensalidade_id>", methods=["DELETE"])
+@jwt_required()
+def excluir_mensalidade(mensalidade_id):
+    return excluir_mensalidade_controller(mensalidade_id)
+
 @financeiros_bp.route("/financeiro/resumo", methods=["GET"])
 @jwt_required()
 def resumo_financeiro():
@@ -98,7 +115,18 @@ def resumo_financeiro():
 def listar_cobrancas_automacao():
     return listar_cobrancas_automacao_controller()
 
-from controllers.cobranca_envio_controller import reservar_cobranca_controller, registrar_aceite_cobranca_controller
+from controllers.cobranca_envio_controller import (reservar_cobranca_controller, registrar_aceite_cobranca_controller,
+                                                      revalidar_cobranca_controller, registrar_falha_cobranca_controller)
+
+@financeiros_bp.route('/automacoes/mensalidades/cobrancas/envios/<uuid:reserva_id>/revalidacao', methods=['POST'])
+@n8n_api_key_required
+def revalidar_cobranca(reserva_id):
+    return revalidar_cobranca_controller(reserva_id)
+
+@financeiros_bp.route('/automacoes/mensalidades/cobrancas/envios/<uuid:reserva_id>/falha', methods=['PATCH'])
+@n8n_api_key_required
+def registrar_falha_cobranca(reserva_id):
+    return registrar_falha_cobranca_controller(reserva_id)
 
 @financeiros_bp.route('/automacoes/mensalidades/cobrancas/reservas', methods=['POST'])
 @n8n_api_key_required
