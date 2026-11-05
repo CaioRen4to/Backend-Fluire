@@ -1516,4 +1516,3 @@ class TurmasAlunoModel:
             raise
         finally:
             connection.close()
-
