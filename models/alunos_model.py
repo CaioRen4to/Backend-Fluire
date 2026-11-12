@@ -27,15 +27,20 @@ class AlunosModel:
             connection.close()
 
     @staticmethod
+    def criar_aluno_no_cursor(cursor, nome, telefone=None, email=None, usuario_logado_id=None):
+        """Insert on the caller transaction; caller owns commit/rollback."""
+        cursor.execute(
+            "INSERT INTO alunos (nome, telefone, email, created_by) VALUES (%s, %s, %s, %s) RETURNING id",
+            (nome, telefone, email, usuario_logado_id)
+        )
+        return cursor.fetchone()["id"]
+
+    @staticmethod
     def criar_aluno(nome, telefone=None, email=None, usuario_logado_id=None):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                cursor.execute(
-                    "INSERT INTO alunos (nome, telefone, email, created_by) VALUES (%s, %s, %s, %s) RETURNING id",
-                    (nome, telefone, email, usuario_logado_id)
-                )
-                aluno_id = cursor.fetchone()["id"]
+                aluno_id = AlunosModel.criar_aluno_no_cursor(cursor, nome, telefone, email, usuario_logado_id)
                 connection.commit()
                 return aluno_id
         except Exception:

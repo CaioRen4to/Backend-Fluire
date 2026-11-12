@@ -15,6 +15,7 @@ from routes.auditoria_routes import auditoria_bp
 from routes.turmas_routes import turmas_bp
 from routes.turmas_aluno_routes import turmas_aluno_bp
 from routes.avaliacoes_routes import avaliacoes_bp
+from routes.consultor_routes import consultor_bp
 from pathlib import Path
 from routes.reagendamento_routes import reagendamento_bp
 import os
@@ -88,6 +89,7 @@ app.register_blueprint(frequencias_bp)
 app.register_blueprint(financeiros_bp)
 app.register_blueprint(dashboard_bp)
 app.register_blueprint(auditoria_bp)
+app.register_blueprint(consultor_bp)
 
 @app.errorhandler(429)
 def ratelimit_exceeded(e):
