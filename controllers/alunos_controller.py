@@ -4,18 +4,14 @@ from models.alunos_model import *
 
 @jwt_required()
 def criar_aluno_controller():
-    dados = request.json
-    nome = dados.get("nome")
-    email = dados.get("email")
-    telefone = dados.get("telefone")
+    dados = request.json or {}
+    nome = (dados.get("nome") or "").strip()
+    email = (dados.get("email") or "").strip() or None
+    telefone = (dados.get("telefone") or "").strip() or None
     usuario_logado_id = get_jwt_identity()
 
     if not nome:
         return jsonify({"erro": "Nome obrigatório"}), 400
-    if not email:
-        return jsonify({"erro": "Email obrigatório"}), 400
-    if not telefone:
-        return jsonify({"erro": "Telefone obrigatório"}), 400
     try:
         aluno_id = AlunosModel.criar_aluno(nome, telefone, email, usuario_logado_id)
         return jsonify({"mensagem": "Aluno criado com sucesso", "id": aluno_id}), 201
@@ -37,18 +33,14 @@ def buscar_aluno_por_id_controller(id):
 
 @jwt_required()
 def atualizar_aluno_controller(id):
-    dados = request.json
-    nome = dados.get("nome")
-    email = dados.get("email")
-    telefone = dados.get("telefone")
+    dados = request.json or {}
+    nome = (dados.get("nome") or "").strip()
+    email = (dados.get("email") or "").strip() or None
+    telefone = (dados.get("telefone") or "").strip() or None
     usuario_logado_id = get_jwt_identity()
 
     if not nome:
         return jsonify({"erro": "Nome obrigatório"}), 400
-    if not email:
-        return jsonify({"erro": "Email obrigatório"}), 400
-    if not telefone:
-        return jsonify({"erro": "Telefone obrigatório"}), 400
     aluno_existente = AlunosModel.buscar_aluno_por_id(id)
     if not aluno_existente:
         return jsonify({"erro": "Aluno não encontrado"}), 404

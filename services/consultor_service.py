@@ -25,6 +25,7 @@ from services.consultor_provider import config, gerar_resposta, transcrever_whis
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_AUDIO_BYTES = 5 * 1024 * 1024
 MAX_PIXELS = 20_000_000
+LIMITE_ITENS_LOTE = 50
 FIELDS = {'nome', 'email', 'telefone'}
 
 TERMOS_TECNICOS_PROIBIDOS = [
@@ -67,8 +68,8 @@ def limpar_termos_tecnicos(texto_explicacao, fallback):
 
 
 def validar_alunos(alunos, completos=True):
-    if not isinstance(alunos, list) or not 1 <= len(alunos) <= 20:
-        raise ConsultorError('Envie de 1 a 20 alunos por cadastro.')
+    if not isinstance(alunos, list) or not 1 <= len(alunos) <= LIMITE_ITENS_LOTE:
+        raise ConsultorError(f'Envie de 1 a {LIMITE_ITENS_LOTE} alunos por cadastro.')
     resultado, emails, telefones = [], set(), set()
     for index, aluno in enumerate(alunos, 1):
         if not isinstance(aluno, dict) or set(aluno) - FIELDS:
@@ -76,28 +77,33 @@ def validar_alunos(alunos, completos=True):
         normalizado = {}
         for field, limit in (('nome', 200), ('email', 254), ('telefone', 30)):
             value = aluno.get(field)
-            if value is None and not completos:
+            if value is None:
                 value = ''
             if not isinstance(value, str) or len(value) > limit or any(ord(c) < 32 for c in value):
                 raise ConsultorError(f'Aluno {index}: {field} inválido.')
             normalizado[field] = value.strip()
         if completos:
-            if not all(normalizado.values()):
-                raise ConsultorError(f'Aluno {index}: preencha nome, email e telefone antes de confirmar.')
-            email = normalizado['email'].lower()
-            if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
-                raise ConsultorError(f'Aluno {index}: email inválido.')
-            phone = normalizado['telefone']
-            if not re.fullmatch(r'\+?[0-9 ()-.]+', phone):
-                raise ConsultorError(f'Aluno {index}: telefone inválido.')
-            phone = re.sub(r'\D', '', phone)
-            if not 8 <= len(phone) <= 15:
-                raise ConsultorError(f'Aluno {index}: telefone deve ter de 8 a 15 dígitos.')
-            if email in emails or phone in telefones:
-                raise ConsultorError('Há email ou telefone repetido na lista. Revise os alunos.', 409)
-            emails.add(email)
-            telefones.add(phone)
-            normalizado.update(email=email, telefone=phone)
+            if not normalizado['nome']:
+                raise ConsultorError(f'Aluno {index}: informe o nome antes de confirmar.')
+            if normalizado['email']:
+                email = normalizado['email'].lower()
+                if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
+                    raise ConsultorError(f'Aluno {index}: email inválido.')
+                if email in emails:
+                    raise ConsultorError('Há email repetido na lista. Revise os alunos.', 409)
+                emails.add(email)
+                normalizado['email'] = email
+            if normalizado['telefone']:
+                phone = normalizado['telefone']
+                if not re.fullmatch(r'\+?[0-9 ()-.]+', phone):
+                    raise ConsultorError(f'Aluno {index}: telefone inválido.')
+                phone = re.sub(r'\D', '', phone)
+                if not 8 <= len(phone) <= 15:
+                    raise ConsultorError(f'Aluno {index}: telefone deve ter de 8 a 15 dígitos.')
+                if phone in telefones:
+                    raise ConsultorError('Há telefone repetido na lista. Revise os alunos.', 409)
+                telefones.add(phone)
+                normalizado['telefone'] = phone
         resultado.append(normalizado)
     return resultado
 
@@ -163,11 +169,11 @@ def validar_entrada(dados):
     return mensagem.strip(), clean_history, imagem
 
 
-def _buscar_turma_por_termo(termo):
+def _buscar_turma_por_termo(termo, turmas_cache=None):
     termo_limpo = (termo or '').strip().lower()
     if not termo_limpo:
         return []
-    turmas = TurmasModel.listar_turmas(apenas_ativas=True)
+    turmas = turmas_cache if turmas_cache is not None else TurmasModel.listar_turmas(apenas_ativas=True)
     exatas = [t for t in turmas if (t.get('nome') or '').strip().lower() == termo_limpo]
     if exatas:
         return exatas
@@ -176,6 +182,402 @@ def _buscar_turma_por_termo(termo):
         if termo_limpo in (t.get('nome') or '').lower()
         or termo_limpo in (t.get('horario_inicio') or '')
     ]
+
+
+def _extrair_horario_texto(texto):
+    if not texto or not isinstance(texto, str):
+        return None
+    m = re.search(r'\b([01]?\d|2[0-3])\s*(?::|h)\s*([0-5]\d)?\b', texto, re.IGNORECASE)
+    if not m:
+        return None
+    hora = int(m.group(1))
+    minuto = int(m.group(2) or 0)
+    return f'{hora:02d}:{minuto:02d}'
+
+
+def _limitar_lista_lote(valor, nome_secao):
+    if valor is None:
+        return []
+    if not isinstance(valor, list):
+        return []
+    if len(valor) > LIMITE_ITENS_LOTE:
+        raise ConsultorError(f'Limite máximo de {LIMITE_ITENS_LOTE} itens excedido em {nome_secao}.', 400)
+    return valor
+
+
+def _preparar_turma_criar_item(item, hoje_sp, nome_padrao=''):
+    if not isinstance(item, dict):
+        return None
+    nome = (item.get('nome') or nome_padrao or '').strip()
+    horario_ini_raw = (item.get('horario_inicio') or '').strip() or _extrair_horario_texto(nome)
+    if not horario_ini_raw:
+        return None
+    try:
+        h_ini = normalizar_horario(horario_ini_raw, 'horário de início')
+        h_fim = calcular_horario_fim_padrao(h_ini, item.get('horario_fim'))
+        tipo_rec = (item.get('tipo_recorrencia') or 'semanal').lower()
+        if tipo_rec not in ('semanal', 'diaria', 'mensal', 'pontual'):
+            tipo_rec = 'semanal'
+        d_ini = normalizar_data(item.get('data_inicio') or hoje_sp.isoformat(), 'data de início', obrigatorio=True)
+        dias = normalizar_dias_semana(item.get('dias_semana')) if item.get('dias_semana') else ([d_ini.weekday()] if tipo_rec == 'semanal' else None)
+        nomes_dias = [NOMES_DIAS_SEMANA[d] for d in (dias or []) if 0 <= d <= 6]
+        return {
+            'nome': nome or f"Turma {h_ini.strftime('%H:%M')}",
+            'horario_inicio': h_ini.strftime('%H:%M'),
+            'horario_fim': h_fim.strftime('%H:%M'),
+            'tipo_recorrencia': tipo_rec,
+            'dias_semana': dias,
+            'dias_semana_nomes': nomes_dias,
+            'data_inicio': d_ini.isoformat(),
+            'criada_automaticamente': bool(item.get('criada_automaticamente', False)),
+        }
+    except ValueError:
+        return None
+
+
+def _preparar_proposta_lote(dados_acao, alunos_extraidos, usuario_id, hoje_sp, explicacao_ia):
+    dados_acao = dados_acao if isinstance(dados_acao, dict) else {}
+
+    # 1. Alunos para cadastrar
+    bruto_alunos_cad = dados_acao.get('alunos_cadastrar') or dados_acao.get('alunos') or alunos_extraidos or []
+    bruto_alunos_cad = _limitar_lista_lote(bruto_alunos_cad, 'cadastro de alunos')
+    alunos_cadastrar = validar_alunos(bruto_alunos_cad, completos=False) if bruto_alunos_cad else []
+
+    # Cache auxiliar de alunos existentes e turmas existentes
+    turmas_ativas = TurmasModel.listar_turmas(apenas_ativas=True)
+    planos_ativos = [p for p in FinanceiroModel.listar_planos() if p.get('ativo', True)]
+
+    def _buscar_unico_aluno(nome_busca):
+        nome_limpo = (nome_busca or '').strip()
+        if not nome_limpo:
+            return None
+        cands = AlunosModel.buscar_alunos_por_nome(nome_limpo) or []
+        if len(cands) == 1:
+            return cands[0]
+        exatos = [c for c in cands if (c.get('nome') or '').strip().lower() == nome_limpo.lower()]
+        if len(exatos) == 1:
+            return exatos[0]
+        return None
+
+    # 2. Alunos para atualizar
+    alunos_atualizar = []
+    for item in _limitar_lista_lote(dados_acao.get('alunos_atualizar'), 'atualização de alunos'):
+        if not isinstance(item, dict):
+            continue
+        nome_busca = (item.get('nome') or item.get('aluno_nome') or '').strip()
+        if not nome_busca:
+            continue
+        encontrado = _buscar_unico_aluno(nome_busca)
+        alunos_atualizar.append({
+            'aluno_id': encontrado['id'] if encontrado else None,
+            'nome_atual': encontrado['nome'] if encontrado else nome_busca,
+            'novo_nome': (item.get('novo_nome') or '').strip() or None,
+            'novo_telefone': (item.get('novo_telefone') or '').strip() or None,
+            'novo_email': (item.get('novo_email') or '').strip() or None,
+        })
+
+    # 3. Alunos para remover
+    alunos_remover = []
+    for item in _limitar_lista_lote(dados_acao.get('alunos_remover'), 'remoção de alunos'):
+        nome_busca = (item.get('nome') or item.get('aluno_nome') or '') if isinstance(item, dict) else str(item or '')
+        nome_busca = nome_busca.strip()
+        if not nome_busca:
+            continue
+        encontrado = _buscar_unico_aluno(nome_busca)
+        alunos_remover.append({
+            'aluno_id': encontrado['id'] if encontrado else None,
+            'aluno_nome': encontrado['nome'] if encontrado else nome_busca,
+        })
+
+    # 4. Turmas para criar
+    turmas_criar = []
+    for item in _limitar_lista_lote(dados_acao.get('turmas_criar') or dados_acao.get('turmas'), 'criação de turmas'):
+        prep = _preparar_turma_criar_item(item, hoje_sp)
+        if prep:
+            turmas_criar.append(prep)
+
+    # 5. Turmas para atualizar
+    turmas_atualizar = []
+    for item in _limitar_lista_lote(dados_acao.get('turmas_atualizar'), 'alteração de turmas'):
+        if not isinstance(item, dict):
+            continue
+        nome_busca = (item.get('nome_busca') or item.get('nome') or '').strip()
+        if not nome_busca:
+            continue
+        cands = _buscar_turma_por_termo(nome_busca, turmas_ativas)
+        turma = cands[0] if len(cands) == 1 else (cands[0] if cands else None)
+        dias_novos = None
+        nomes_dias_novos = None
+        if item.get('dias_semana'):
+            try:
+                dias_novos = normalizar_dias_semana(item.get('dias_semana'))
+                nomes_dias_novos = [NOMES_DIAS_SEMANA[d] for d in (dias_novos or []) if 0 <= d <= 6]
+            except ValueError:
+                dias_novos = None
+        turmas_atualizar.append({
+            'turma_id': turma['id'] if turma else None,
+            'nome_atual': turma['nome'] if turma else nome_busca,
+            'horario_atual': f"{turma['horario_inicio']} às {turma['horario_fim']}" if turma else '',
+            'novo_nome': (item.get('novo_nome') or '').strip() or None,
+            'horario_inicio': (item.get('horario_inicio') or '').strip() or None,
+            'horario_fim': (item.get('horario_fim') or '').strip() or None,
+            'dias_semana': dias_novos,
+            'dias_semana_nomes': nomes_dias_novos,
+        })
+
+    # 6. Turmas para remover
+    turmas_remover = []
+    for item in _limitar_lista_lote(dados_acao.get('turmas_remover'), 'remoção de turmas'):
+        nome_busca = (item.get('nome_busca') or item.get('nome') or '') if isinstance(item, dict) else str(item or '')
+        nome_busca = nome_busca.strip()
+        if not nome_busca:
+            continue
+        cands = _buscar_turma_por_termo(nome_busca, turmas_ativas)
+        turma = cands[0] if cands else None
+        turmas_remover.append({
+            'turma_id': turma['id'] if turma else None,
+            'turma_nome': turma['nome'] if turma else nome_busca,
+            'horario': f"{turma['horario_inicio']} às {turma['horario_fim']}" if turma else '',
+        })
+
+    # 7. Matrículas (com auto-criação de turma quando não existir)
+    matriculas = []
+    nomes_novos_alunos = {a['nome'].strip().lower(): a['nome'] for a in alunos_cadastrar if a.get('nome')}
+    for item in _limitar_lista_lote(dados_acao.get('matriculas'), 'matrículas'):
+        if not isinstance(item, dict):
+            continue
+        aluno_nome_raw = (item.get('aluno_nome') or item.get('nome') or '').strip()
+        if not aluno_nome_raw:
+            continue
+        turma_nome_raw = (item.get('turma_nome') or item.get('turma') or '').strip()
+        horario_raw = (item.get('horario_inicio') or item.get('horario') or '').strip() or _extrair_horario_texto(turma_nome_raw)
+        try:
+            horario_norm = normalizar_horario(horario_raw, 'horário de início').strftime('%H:%M') if horario_raw else ''
+        except ValueError:
+            horario_norm = ''
+
+        # Identifica aluno (lote atual ou banco)
+        aluno_id = None
+        aluno_novo_no_lote = aluno_nome_raw.lower() in nomes_novos_alunos
+        aluno_nome_final = nomes_novos_alunos.get(aluno_nome_raw.lower()) or aluno_nome_raw
+        if not aluno_novo_no_lote:
+            encontrado = _buscar_unico_aluno(aluno_nome_raw)
+            if encontrado:
+                aluno_id = encontrado['id']
+                aluno_nome_final = encontrado['nome']
+
+        # Identifica turma existente (no banco) ou planejada (em turmas_criar)
+        turma_encontrada = None
+        for termo in (turma_nome_raw, horario_norm):
+            if not termo:
+                continue
+            cands = _buscar_turma_por_termo(termo, turmas_ativas)
+            if cands:
+                turma_encontrada = cands[0]
+                break
+
+        turma_planejada = None
+        if not turma_encontrada:
+            for t_plan in turmas_criar:
+                nome_p = (t_plan.get('nome') or '').strip().lower()
+                if (turma_nome_raw and nome_p == turma_nome_raw.lower()) or (horario_norm and t_plan.get('horario_inicio') == horario_norm):
+                    turma_planejada = t_plan
+                    break
+
+        turma_criada_auto = False
+        if not turma_encontrada and not turma_planejada and horario_norm:
+            turma_auto = _preparar_turma_criar_item({
+                'nome': turma_nome_raw or f"Turma {horario_norm}",
+                'horario_inicio': horario_norm,
+                'horario_fim': item.get('horario_fim'),
+                'tipo_recorrencia': item.get('tipo_recorrencia') or 'semanal',
+                'dias_semana': item.get('dias_semana'),
+                'data_inicio': item.get('data_inicio'),
+                'criada_automaticamente': True,
+            }, hoje_sp)
+            if turma_auto:
+                turmas_criar.append(turma_auto)
+                turma_planejada = turma_auto
+                turma_criada_auto = True
+
+        if turma_encontrada:
+            turma_id = turma_encontrada['id']
+            turma_nome_final = turma_encontrada['nome']
+            horario_exib = f"{turma_encontrada['horario_inicio']} às {turma_encontrada['horario_fim']}"
+            turma_criada_auto = False
+        elif turma_planejada:
+            turma_id = None
+            turma_nome_final = turma_planejada['nome']
+            horario_exib = f"{turma_planejada['horario_inicio']} às {turma_planejada['horario_fim']}"
+            if turma_planejada.get('criada_automaticamente'):
+                turma_criada_auto = True
+        else:
+            turma_id = None
+            turma_nome_final = turma_nome_raw or (f"Turma {horario_norm}" if horario_norm else '')
+            horario_exib = horario_norm
+
+        if not turma_nome_final and not horario_norm:
+            continue
+
+        dias_mat = None
+        if item.get('dias_semana'):
+            try:
+                dias_mat = normalizar_dias_semana(item.get('dias_semana'))
+            except ValueError:
+                dias_mat = None
+        elif turma_planejada:
+            dias_mat = turma_planejada.get('dias_semana')
+        elif turma_encontrada:
+            dias_mat = turma_encontrada.get('dias_semana')
+
+        matriculas.append({
+            'aluno_id': aluno_id,
+            'aluno_nome': aluno_nome_final,
+            'aluno_novo_no_lote': aluno_novo_no_lote,
+            'turma_id': turma_id,
+            'turma_nome': turma_nome_final,
+            'horario_inicio': horario_norm or (turma_encontrada['horario_inicio'] if turma_encontrada else (turma_planejada['horario_inicio'] if turma_planejada else '')),
+            'horario_exibicao': horario_exib,
+            'tipo_recorrencia': (item.get('tipo_recorrencia') or (turma_planejada or {}).get('tipo_recorrencia') or 'semanal').lower(),
+            'dias_semana': dias_mat,
+            'data_inicio': (item.get('data_inicio') or hoje_sp.isoformat()),
+            'turma_criada_automaticamente': turma_criada_auto,
+        })
+
+    # 8. Vínculo de planos em lote
+    planos_vincular = []
+    for item in _limitar_lista_lote(dados_acao.get('planos_vincular'), 'vínculo de planos'):
+        if not isinstance(item, dict):
+            continue
+        aluno_nome_raw = (item.get('aluno_nome') or item.get('nome') or '').strip()
+        plano_nome_raw = (item.get('plano_nome') or item.get('plano') or '').strip()
+        if not aluno_nome_raw or not plano_nome_raw:
+            continue
+        encontrado = _buscar_unico_aluno(aluno_nome_raw)
+        planos_cand = [p for p in planos_ativos if plano_nome_raw.lower() in (p.get('nome') or '').lower()]
+        plano = planos_cand[0] if planos_cand else None
+        try:
+            dia_venc = int(item.get('dia_vencimento') or 10)
+        except (ValueError, TypeError):
+            dia_venc = 10
+        dia_venc = max(1, min(28, dia_venc))
+        inicio_mes = date(hoje_sp.year, hoje_sp.month, 1).isoformat()
+        inicio_em = (item.get('inicio_em') or '').strip() or inicio_mes
+        if len(inicio_em) >= 7:
+            inicio_em = inicio_em[:7] + '-01'
+        planos_vincular.append({
+            'aluno_id': encontrado['id'] if encontrado else None,
+            'aluno_nome': encontrado['nome'] if encontrado else aluno_nome_raw,
+            'plano_id': plano['id'] if plano else None,
+            'plano_nome': plano['nome'] if plano else plano_nome_raw,
+            'valor_ciclo': _formatar_moeda(plano['valor_ciclo']) if plano else '',
+            'dia_vencimento': dia_venc,
+            'inicio_em': inicio_em,
+        })
+
+    # 9. Pagamentos em lote
+    pagamentos_registrar = []
+    inicio_mes = date(hoje_sp.year, hoje_sp.month, 1)
+    for item in _limitar_lista_lote(dados_acao.get('pagamentos_registrar'), 'pagamentos'):
+        if not isinstance(item, dict):
+            continue
+        aluno_nome_raw = (item.get('aluno_nome') or item.get('nome') or '').strip()
+        if not aluno_nome_raw:
+            continue
+        encontrado = _buscar_unico_aluno(aluno_nome_raw)
+        meio = (item.get('meio') or 'pix').strip().lower()
+        if meio in ('cartão', 'cartao de credito', 'cartão de crédito', 'debito', 'débito'):
+            meio = 'cartao'
+        if meio not in ('pix', 'dinheiro', 'cartao', 'boleto', 'outro'):
+            meio = 'pix'
+        mensalidade_id = None
+        plano_nome = 'Mensalidade'
+        venc_br = ''
+        valor_num = None
+        if encontrado:
+            mens = FinanceiroModel.listar_mensalidades(
+                primeiro_dia_outro_mes(inicio_mes, -6),
+                primeiro_dia_outro_mes(inicio_mes, 6),
+                encontrado['id'],
+                None,
+            )
+            abertas = [m for m in mens if m.get('status_pagamento') in ('vencido', 'pendente', 'parcial')]
+            if abertas:
+                m = abertas[0]
+                mensalidade_id = m['id']
+                plano_nome = m.get('plano_nome') or 'Mensalidade'
+                venc_br = _formatar_data_br(m.get('vencimento'))
+                saldo = float(m.get('saldo') or m.get('valor') or 0)
+                valor_raw = item.get('valor')
+                try:
+                    valor_num = float(str(valor_raw).replace('R$', '').replace(',', '.').strip()) if valor_raw else saldo
+                    if valor_num <= 0 or valor_num > saldo:
+                        valor_num = saldo
+                except (ValueError, TypeError):
+                    valor_num = saldo
+        if valor_num is None and item.get('valor'):
+            try:
+                valor_num = float(str(item.get('valor')).replace('R$', '').replace(',', '.').strip())
+            except (ValueError, TypeError):
+                valor_num = None
+        pagamentos_registrar.append({
+            'aluno_id': encontrado['id'] if encontrado else None,
+            'aluno_nome': encontrado['nome'] if encontrado else aluno_nome_raw,
+            'mensalidade_id': mensalidade_id,
+            'plano_nome': plano_nome,
+            'vencimento': venc_br,
+            'valor': f'{valor_num:.2f}' if valor_num is not None else '',
+            'valor_formatado': _formatar_moeda(valor_num) if valor_num is not None else 'A confirmar',
+            'meio': meio,
+            'observacao': (item.get('observacao') or '').strip() or 'Registrado via FluirIA',
+        })
+
+    if len(turmas_criar) > LIMITE_ITENS_LOTE:
+        raise ConsultorError(f'Limite máximo de {LIMITE_ITENS_LOTE} turmas por operação.', 400)
+
+    dados_lote = {
+        'alunos_cadastrar': alunos_cadastrar,
+        'alunos_atualizar': alunos_atualizar,
+        'alunos_remover': alunos_remover,
+        'turmas_criar': turmas_criar,
+        'turmas_atualizar': turmas_atualizar,
+        'turmas_remover': turmas_remover,
+        'matriculas': matriculas,
+        'planos_vincular': planos_vincular,
+        'pagamentos_registrar': pagamentos_registrar,
+    }
+
+    partes = []
+    if alunos_cadastrar:
+        partes.append(f'{len(alunos_cadastrar)} aluno(s) para cadastrar')
+    if alunos_atualizar:
+        partes.append(f'{len(alunos_atualizar)} aluno(s) para atualizar')
+    if alunos_remover:
+        partes.append(f'{len(alunos_remover)} aluno(s) para remover')
+    if turmas_criar:
+        partes.append(f'{len(turmas_criar)} turma(s) para criar')
+    if turmas_atualizar:
+        partes.append(f'{len(turmas_atualizar)} turma(s) para alterar')
+    if turmas_remover:
+        partes.append(f'{len(turmas_remover)} turma(s) para remover')
+    if matriculas:
+        partes.append(f'{len(matriculas)} matrícula(s) em aulas')
+    if planos_vincular:
+        partes.append(f'{len(planos_vincular)} vínculo(s) de plano')
+    if pagamentos_registrar:
+        partes.append(f'{len(pagamentos_registrar)} pagamento(s)')
+
+    if not partes:
+        return None, None
+
+    resumo = ', '.join(partes)
+    fallback_exp = f'Preparei um lote com {resumo} para sua revisão. Confirma a execução dessas ações?'
+    explicacao = limpar_termos_tecnicos(explicacao_ia, fallback_exp)
+    tipo_final = 'matricular_alunos' if (len(partes) == 1 and matriculas) else 'executar_lote'
+    proposta = ConsultorModel.criar_proposta(
+        usuario_id, dados_lote, tipo_acao=tipo_final, explicacao_humana=explicacao
+    )
+    return proposta, None
 
 
 def preparar_mensagem(dados, usuario_id):
@@ -194,7 +596,27 @@ def preparar_mensagem(dados, usuario_id):
         'Preparei a solicitação abaixo para sua revisão. Confirme se deseja prosseguir.'
     )
 
-    if acao == 'cadastrar_alunos':
+    tem_lote_em_dados = isinstance(dados_acao, dict) and any(
+        isinstance(dados_acao.get(chave), list) and len(dados_acao.get(chave)) > 0
+        for chave in (
+            'alunos_cadastrar', 'alunos_atualizar', 'alunos_remover',
+            'turmas_criar', 'turmas_atualizar', 'turmas_remover',
+            'turmas', 'matriculas', 'planos_vincular', 'pagamentos_registrar',
+        )
+    )
+
+    if acao in ('executar_lote', 'matricular_alunos') or tem_lote_em_dados:
+        proposta, _ = _preparar_proposta_lote(
+            dados_acao,
+            response.get('alunos') or [],
+            usuario_id,
+            hoje_sp,
+            response.get('explicacao'),
+        )
+        if not proposta:
+            response['mensagem'] = 'Não consegui identificar os itens completos do lote. Poderia detalhar os nomes ou horários desejados?'
+
+    elif acao == 'cadastrar_alunos':
         try:
             alunos = validar_alunos(response['alunos'], completos=False)
         except ConsultorError:
@@ -259,18 +681,59 @@ def preparar_mensagem(dados, usuario_id):
 
     elif acao == 'consultar_turmas':
         termo = (dados_acao.get('termo') or dados_acao.get('nome') or '').strip()
-        dados_proposta = {'termo': termo}
-        fallback_exp = f"Vou buscar as informações das turmas ativas do estúdio{f' ({termo})' if termo else ''}. Você confirma a consulta?"
+        horario_raw = (dados_acao.get('horario') or dados_acao.get('horario_inicio') or '').strip() or _extrair_horario_texto(termo)
+        horario = ''
+        if horario_raw:
+            try:
+                horario = normalizar_horario(horario_raw, 'horário').strftime('%H:%M')
+                if horario == termo or re.fullmatch(r'\d{1,2}\s*(?:h|:00|horas?)?', termo, re.IGNORECASE):
+                    termo = ''
+            except ValueError:
+                horario = ''
+        dados_proposta = {'termo': termo, 'horario': horario}
+        filtro_txt = ', '.join(p for p in (termo, f'às {horario}' if horario else '') if p)
+        fallback_exp = f"Vou buscar as informações das turmas ativas do estúdio{f' ({filtro_txt})' if filtro_txt else ''}. Você confirma a consulta?"
         explicacao = limpar_termos_tecnicos(response.get('explicacao'), fallback_exp)
         proposta = ConsultorModel.criar_proposta(
             usuario_id, dados_proposta, tipo_acao='consultar_turmas', explicacao_humana=explicacao
         )
 
     elif acao == 'consultar_agenda':
-        data_str = (dados_acao.get('data') or '').strip() or hoje_sp.isoformat()
-        data_br = _formatar_data_br(data_str)
-        dados_proposta = {'data': data_str, 'data_formatada': data_br}
-        fallback_exp = f"Vou consultar a agenda de aulas e alunos programados para o dia {data_br}. Você confirma a consulta?"
+        data_raw = (dados_acao.get('data') or '').strip()
+        termo = (dados_acao.get('termo') or dados_acao.get('nome') or '').strip()
+        horario_raw = (dados_acao.get('horario') or dados_acao.get('horario_inicio') or '').strip() or _extrair_horario_texto(termo)
+        horario = ''
+        if horario_raw:
+            try:
+                horario = normalizar_horario(horario_raw, 'horário').strftime('%H:%M')
+            except ValueError:
+                horario = ''
+        pediu_todos = (
+            data_raw.lower() in ('todos', 'todas', 'geral', '*', 'semana')
+            or bool(re.search(r'\b(todos\s+os\s+dias|todas\s+as\s+aulas|todos\s+os\s+momentos)\b', mensagem or '', re.IGNORECASE))
+        )
+        if pediu_todos:
+            data_str = 'todos'
+            data_br = 'Todos os dias'
+            dados_proposta = {
+                'data': data_str,
+                'data_formatada': data_br,
+                'todos_os_dias': True,
+                'horario': horario,
+                'termo': termo,
+            }
+            fallback_exp = f"Vou consultar todas as aulas e alunos cadastrados no estúdio{f' ({horario})' if horario else ''}. Você confirma a consulta?"
+        else:
+            data_str = data_raw or hoje_sp.isoformat()
+            data_br = _formatar_data_br(data_str)
+            dados_proposta = {
+                'data': data_str,
+                'data_formatada': data_br,
+                'todos_os_dias': False,
+                'horario': horario,
+                'termo': termo,
+            }
+            fallback_exp = f"Vou consultar a agenda de aulas e alunos programados para o dia {data_br}{f' às {horario}' if horario else ''}. Você confirma a consulta?"
         explicacao = limpar_termos_tecnicos(response.get('explicacao'), fallback_exp)
         proposta = ConsultorModel.criar_proposta(
             usuario_id, dados_proposta, tipo_acao='consultar_agenda', explicacao_humana=explicacao
@@ -554,8 +1017,21 @@ def confirmar_proposta(dados, usuario_id):
     except (ValueError, TypeError, AttributeError):
         raise ConsultorError('Identificador da proposta inválido.') from None
 
-    if 'alunos' in dados and isinstance(dados['alunos'], list):
+    if 'alunos' in dados and isinstance(dados['alunos'], list) and 'dados' not in dados:
         dados_confirmacao = validar_alunos(dados['alunos'], completos=True)
+    elif isinstance(dados.get('dados'), dict):
+        dados_lote = dict(dados['dados'])
+        for secao in (
+            'alunos_cadastrar', 'alunos_atualizar', 'alunos_remover',
+            'turmas_criar', 'turmas_atualizar', 'turmas_remover',
+            'matriculas', 'planos_vincular', 'pagamentos_registrar',
+        ):
+            if secao in dados_lote and isinstance(dados_lote[secao], list):
+                if len(dados_lote[secao]) > LIMITE_ITENS_LOTE:
+                    raise ConsultorError(f'Limite máximo de {LIMITE_ITENS_LOTE} itens excedido.', 400)
+        if dados_lote.get('alunos_cadastrar'):
+            dados_lote['alunos_cadastrar'] = validar_alunos(dados_lote['alunos_cadastrar'], completos=True)
+        dados_confirmacao = {**dados, 'dados': dados_lote}
     else:
         dados_confirmacao = dados
 

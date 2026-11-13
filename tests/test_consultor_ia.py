@@ -148,8 +148,15 @@ class ConsultorTests(unittest.TestCase):
         self.assertNotIn('secret', response.get_data(as_text=True))
 
     def test_validacao_alunos_rejeita_ausencia_formato_extra_duplicata(self):
+        # Nome é o único campo obrigatório na FluirIA; e-mail e telefone são opcionais
+        validos = validar_alunos([{'nome': 'Maria Só Nome', 'email': '', 'telefone': ''}])
+        self.assertEqual(validos, [{'nome': 'Maria Só Nome', 'email': '', 'telefone': ''}])
+        lote_50 = validar_alunos([{'nome': f'Aluno {i}', 'email': '', 'telefone': ''} for i in range(50)])
+        self.assertEqual(len(lote_50), 50)
+
         invalids = [[], [{}], [{**ALUNO, 'email': 'invalid'}], [{**ALUNO, 'telefone': 'abc123'}],
-                    [{**ALUNO, 'created_by': 99}], [ALUNO, ALUNO], [{**ALUNO, 'nome': '  '}]]
+                    [{**ALUNO, 'created_by': 99}], [ALUNO, ALUNO], [{**ALUNO, 'nome': '  '}],
+                    [{'nome': f'Aluno {i}'} for i in range(51)]]
         for rows in invalids:
             with self.subTest(rows=rows), self.assertRaises(ConsultorError):
                 validar_alunos(rows)
@@ -299,6 +306,175 @@ class ConsultorTests(unittest.TestCase):
 
         invalido = self._post('transcrever', {'audio': 'https://example.com/audio.mp3'})
         self.assertEqual(invalido.status_code, 400)
+
+    @patch.object(ConsultorModel, 'usuario_ativo', return_value=True)
+    @patch('services.consultor_service.TurmasModel.listar_turmas', return_value=[])
+    @patch('services.consultor_service.FinanceiroModel.listar_planos', return_value=[])
+    @patch('services.consultor_service.AlunosModel.buscar_alunos_por_nome', return_value=[])
+    @patch('services.consultor_service.gerar_resposta')
+    @patch.object(ConsultorModel, 'criar_proposta')
+    def test_lote_combinado_auto_cria_turma_para_matriculas(self, proposal, provider, buscar_aluno, planos, turmas, active):
+        proposal.side_effect = lambda uid, dados, tipo_acao='cadastrar_alunos', explicacao_humana=None: {
+            'id': str(uuid4()), 'tipo_acao': tipo_acao, 'dados': dados, 'explicacao': explicacao_humana,
+        }
+        provider.return_value = {
+            'mensagem': 'Preparei o pacote completo com cadastro e matrículas.',
+            'acao': 'executar_lote',
+            'explicacao': 'Vou cadastrar João e Maria e matriculá-los na nova turma das 14:00.',
+            'alunos': [],
+            'dados_acao': {
+                'alunos_cadastrar': [
+                    {'nome': 'João Silva', 'email': '', 'telefone': ''},
+                    {'nome': 'Maria Souza', 'email': '', 'telefone': ''},
+                ],
+                'matriculas': [
+                    {'aluno_nome': 'João Silva', 'turma_nome': 'Pilates 14h', 'horario_inicio': '14:00', 'dias_semana': ['terca', 'quinta']},
+                    {'aluno_nome': 'Maria Souza', 'turma_nome': 'Pilates 14h', 'horario_inicio': '14:00', 'dias_semana': ['terca', 'quinta']},
+                ],
+            },
+            'uso': {},
+        }
+        resp = self._post('mensagens', {'mensagem': 'Cadastre João e Maria e coloque os dois às 14h de terça e quinta'})
+        self.assertEqual(resp.status_code, 200)
+        corpo = resp.get_json()
+        proposta = corpo['proposta']
+        self.assertEqual(proposta['tipo_acao'], 'executar_lote')
+        self.assertEqual(len(proposta['dados']['alunos_cadastrar']), 2)
+        self.assertEqual(len(proposta['dados']['turmas_criar']), 1)
+        self.assertTrue(proposta['dados']['turmas_criar'][0]['criada_automaticamente'])
+        self.assertEqual(proposta['dados']['turmas_criar'][0]['horario_inicio'], '14:00')
+        self.assertEqual(len(proposta['dados']['matriculas']), 2)
+        self.assertTrue(all(m['aluno_novo_no_lote'] for m in proposta['dados']['matriculas']))
+
+    @patch('models.consultor_model.get_connection')
+    @patch('models.consultor_model.TurmasModel._verificar_conflito_cursor')
+    @patch('models.consultor_model.TurmasAlunoModel._validar_capacidade_cursor')
+    def test_confirmacao_lote_com_savepoint_salva_validos_e_reporta_conflito(self, val_cap, ver_conflito, get_connection):
+        connection, cursor = MagicMock(), MagicMock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        get_connection.return_value = connection
+
+        dados_lote = {
+            'alunos_cadastrar': [
+                {'nome': 'João Silva', 'email': '', 'telefone': ''},
+                {'nome': 'Conflito Duplicado', 'email': 'dup@example.test', 'telefone': ''},
+            ],
+            'turmas_criar': [
+                {'nome': 'Pilates 14h', 'horario_inicio': '14:00', 'horario_fim': '15:00', 'dias_semana': [1, 3], 'data_inicio': '2026-11-13'},
+            ],
+            'matriculas': [
+                {'aluno_nome': 'João Silva', 'turma_nome': 'Pilates 14h', 'horario_inicio': '14:00', 'dias_semana': [1, 3], 'data_inicio': '2026-11-13'},
+            ],
+        }
+        proposta_row = {
+            'id': str(uuid4()),
+            'tipo_acao': 'executar_lote',
+            'alunos': [],
+            'dados_proposta': dados_lote,
+            'explicacao_humana': 'Lote',
+            'expira_em': datetime.now(timezone.utc) + timedelta(minutes=15),
+            'resultado': None,
+            'dados_confirmados': None,
+        }
+        # Sequência de fetchone():
+        # 1. proposta FOR UPDATE
+        # 2. usuario ativo FOR SHARE
+        # 3. criar_aluno_no_cursor João -> {'id': 101}
+        # 4. duplicata email Conflito Duplicado -> {'id': 999} (gera erro capturado pelo SAVEPOINT)
+        # 5. INSERT turma Pilates 14h -> row
+        # 6. SELECT turma FOR UPDATE -> row turma
+        # 7. SELECT matricula duplicada -> None
+        # 8. INSERT turma_aluno -> row vinculo
+        turma_db = {
+            'id': 55, 'nome': 'Pilates 14h', 'usuario_id': 1,
+            'horario_inicio': '14:00:00', 'horario_fim': '15:00:00',
+            'tipo_recorrencia': 'semanal', 'dias_semana': [1, 3], 'dia_mes': None,
+            'data_inicio': '2026-11-13', 'data_fim': None, 'capacidade_maxima': 5,
+            'ativo': True, 'created_by': 1, 'updated_by': None, 'created_at': None, 'updated_at': None,
+        }
+        vinculo_db = {
+            'id': 77, 'turma_id': 55, 'aluno_id': 101, 'tipo_recorrencia': 'semanal',
+            'dias_semana': [1, 3], 'dia_mes': None, 'data_inicio': '2026-11-13',
+            'data_fim': None, 'ativo': True, 'created_by': 1, 'updated_by': None,
+            'created_at': None, 'updated_at': None,
+        }
+        cursor.fetchone.side_effect = [
+            proposta_row,
+            {'id': 1},
+            {'id': 101},
+            {'id': 999},
+            turma_db,
+            turma_db,
+            None,
+            vinculo_db,
+        ]
+
+        res = ConsultorModel.confirmar(proposta_row['id'], 1, {'proposta_id': proposta_row['id'], 'confirmar': True, 'dados': dados_lote})
+        self.assertEqual(len(res['alunos_cadastrados']), 1)
+        self.assertEqual(res['alunos_cadastrados'][0]['id'], 101)
+        self.assertEqual(len(res['turmas_criadas']), 1)
+        self.assertEqual(len(res['matriculas_realizadas']), 1)
+        self.assertEqual(len(res['conflitos']), 1)
+        self.assertIn('Conflito Duplicado', res['conflitos'][0])
+        sql = [c.args[0] for c in cursor.execute.call_args_list]
+        self.assertTrue(any('ROLLBACK TO SAVEPOINT' in q for q in sql))
+        connection.commit.assert_called_once()
+
+    @patch('models.consultor_model.get_connection')
+    def test_consulta_estruturada_alunos_retorna_card_com_ids(self, get_connection):
+        conn, cur = MagicMock(), MagicMock()
+        conn.cursor.return_value.__enter__.return_value = cur
+        cur.fetchall.return_value = [
+            {'id': 7, 'nome': 'Mariana Só Nome', 'email': '', 'telefone': ''},
+        ]
+        get_connection.return_value = conn
+
+        res = ConsultorModel.executar_consulta_estruturada('consultar_alunos', {'termo': 'Mariana'})
+        self.assertEqual(res['total'], 1)
+        self.assertEqual(res['consulta']['tipo'], 'alunos')
+        self.assertEqual(res['consulta']['alunos'][0]['id'], 7)
+        self.assertEqual(res['consulta']['alunos'][0]['email'], '')
+
+    @patch('models.consultor_model.TurmasModel.listar_turmas', return_value=[
+        {
+            'id': 10, 'nome': 'Pilates 09h', 'usuario_id': 1,
+            'horario_inicio': '09:00', 'horario_fim': '10:00',
+            'tipo_recorrencia': 'semanal', 'dias_semana': [0, 2], 'dias_semana_nomes': ['Segunda', 'Quarta'],
+            'data_inicio': '2026-11-01', 'data_fim': None, 'capacidade_maxima': 5,
+        },
+        {
+            'id': 11, 'nome': 'Pilates 14h', 'usuario_id': 1,
+            'horario_inicio': '14:00', 'horario_fim': '15:00',
+            'tipo_recorrencia': 'semanal', 'dias_semana': [1, 3], 'dias_semana_nomes': ['Terça', 'Quinta'],
+            'data_inicio': '2026-11-01', 'data_fim': None, 'capacidade_maxima': 5,
+        },
+    ])
+    @patch('models.consultor_model.TurmasAlunoModel.listar_turmas_aluno', return_value=[
+        {'id': 50, 'turma_id': 10, 'aluno_id': 3, 'aluno_nome': 'Ana Silva', 'ativo': True},
+    ])
+    def test_consulta_estruturada_turmas_e_agenda_todos_os_dias_e_horario(self, listar_vinc, listar_t):
+        res_todos = ConsultorModel.executar_consulta_estruturada('consultar_agenda', {'data': 'todos'})
+        self.assertEqual(res_todos['total'], 2)
+        self.assertEqual(res_todos['consulta']['tipo'], 'aulas')
+        self.assertEqual(len(res_todos['consulta']['aulas']), 2)
+        self.assertEqual(res_todos['consulta']['aulas'][0]['alunos'][0]['matricula_id'], 50)
+        self.assertEqual(res_todos['consulta']['aulas'][0]['data_inicio'], '2026-11-01')
+
+        res_hora = ConsultorModel.executar_consulta_estruturada('consultar_turmas', {'horario': '09:00'})
+        self.assertEqual(res_hora['total'], 1)
+        self.assertEqual(res_hora['consulta']['aulas'][0]['id'], 10)
+
+    def test_alunos_controller_aceita_aluno_apenas_com_nome(self):
+        with patch('controllers.alunos_controller.AlunosModel.criar_aluno', return_value=99) as criar_mock:
+            resp = self.client.post('/alunos', json={'nome': 'Carlos Sem Contato', 'email': '', 'telefone': ''}, headers=self.headers)
+        self.assertEqual(resp.status_code, 201)
+        criar_mock.assert_called_once_with('Carlos Sem Contato', None, None, '1')
+
+        with patch('controllers.alunos_controller.AlunosModel.buscar_aluno_por_id', return_value={'id': 99, 'nome': 'Carlos Sem Contato'}), \
+             patch('controllers.alunos_controller.AlunosModel.atualizar_aluno', return_value=True) as upd_mock:
+            resp_upd = self.client.put('/alunos/99', json={'nome': 'Carlos Atualizado', 'email': '', 'telefone': ''}, headers=self.headers)
+        self.assertEqual(resp_upd.status_code, 200)
+        upd_mock.assert_called_once_with(99, 'Carlos Atualizado', None, None, '1')
 
 
 class ConsultorTransactionTests(unittest.TestCase):

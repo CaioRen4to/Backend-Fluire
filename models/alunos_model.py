@@ -121,7 +121,7 @@ class AlunosModel:
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT * FROM alunos WHERE nome LIKE %s", (f'%{nome}%',))
+                cursor.execute("SELECT * FROM alunos WHERE nome ILIKE %s", (f'%{nome}%',))
                 return cursor.fetchall()
         finally:
             connection.close()
