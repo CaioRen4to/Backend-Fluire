@@ -1,0 +1,101 @@
+name: CI & Deploy Backend Fluire (Oracle VPS)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-oracle-backend
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: Validar código e testes (CI)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configurar Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Instalar dependências de teste
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Smoke test de importação da aplicação
+        env:
+          JWT_SECRET_KEY: ci-test-secret-only
+        run: python -c "import app; print('Import OK:', app.app.name)"
+
+      - name: Executar suíte pytest
+        env:
+          JWT_SECRET_KEY: ci-test-secret-only
+        run: python -m pytest tests -q
+
+  deploy:
+    name: Deploy automático com rollback (Oracle VPS)
+    needs: ci
+    if: github.repository == 'CaioRen4to/Backend-Fluire' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Enviar build e executar deploy atômico na Oracle
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${ORACLE_HOST}" ] || [ -z "${ORACLE_USER}" ] || [ -z "${ORACLE_SSH_KEY}" ] || [ -z "${ORACLE_SSH_KNOWN_HOSTS}" ]; then
+            echo "Erro: secrets ORACLE_HOST, ORACLE_USER, ORACLE_SSH_KEY e ORACLE_SSH_KNOWN_HOSTS são obrigatórios." >&2
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "${ORACLE_SSH_KEY}" > ~/.ssh/oracle_deploy_key
+          chmod 600 ~/.ssh/oracle_deploy_key
+
+          printf '%s\n' "${ORACLE_SSH_KNOWN_HOSTS}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+          trap 'rm -f ~/.ssh/oracle_deploy_key' EXIT
+
+          tar \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='.env' \
+            --exclude='.env.*' \
+            --exclude='tests' \
+            --exclude='__pycache__' \
+            --exclude='.pytest_cache' \
+            --exclude='venv' \
+            --exclude='.venv' \
+            -czf - . | ssh \
+              -i ~/.ssh/oracle_deploy_key \
+              -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile=~/.ssh/known_hosts \
+              -o ConnectTimeout=15 \
+              "${ORACLE_USER}@${ORACLE_HOST}" \
+              "/home/ubuntu/fluire-automacoes/deploy-backend.sh"
