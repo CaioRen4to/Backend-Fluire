@@ -30,5 +30,6 @@ def deletar(id):
     return deletar_aluno_controller(id)
 
 @alunos_bp.route("/alunos/nome/<string:nome>", methods=["GET"])
+@jwt_required()
 def buscar_por_nome(nome):
     return buscar_aluno_por_nome_controller(nome)

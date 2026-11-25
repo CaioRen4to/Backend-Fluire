@@ -7,16 +7,34 @@ from flask_mail import Message
 import secrets
 
 
+SENHA_MINIMA = 8
+MENSAGEM_SENHA_CURTA = f"A senha deve ter pelo menos {SENHA_MINIMA} caracteres"
+# Mesma resposta exista ou não o e-mail: não revela quem tem conta.
+MENSAGEM_RECUPERACAO = "Se o email estiver cadastrado, o código será enviado"
+
+
+def _ler_json():
+    """Corpo JSON como dict; corpo ausente, inválido ou que não é objeto vira {}."""
+    dados = request.get_json(silent=True)
+    return dados if isinstance(dados, dict) else {}
+
+
+def _texto(dados, campo):
+    """Valor do campo só se for texto; outros tipos contam como ausentes."""
+    valor = dados.get(campo)
+    return valor if isinstance(valor, str) else None
+
+
 def usuario_logado_pode_alterar(usuario_id):
     identidade = get_jwt_identity()
     return str(identidade).isdigit() and int(identidade) == usuario_id
 
 
 def criar_usuario_controller():
-    dados = request.json
-    nome = dados.get("nome")
-    email = dados.get("email")
-    senha = dados.get("senha")
+    dados = _ler_json()
+    nome = _texto(dados, "nome")
+    email = _texto(dados, "email")
+    senha = _texto(dados, "senha")
 
     if not nome:
         return jsonify({
@@ -32,6 +50,9 @@ def criar_usuario_controller():
         return jsonify({
             "erro": "Senha obrigatória"
         }), 400
+
+    if len(senha) < SENHA_MINIMA:
+        return jsonify({"erro": MENSAGEM_SENHA_CURTA}), 400
 
     usuario_existente = UsuarioModel.buscar_usuario_email(email)
     if usuario_existente:
@@ -144,10 +165,10 @@ def deletar_usuario_controller(id):
 
 def login_usuario_controller():
     try:
-        dados = request.json
+        dados = _ler_json()
 
-        email = dados.get("email")
-        senha = dados.get("senha")
+        email = _texto(dados, "email")
+        senha = _texto(dados, "senha")
 
         if not email:
             return jsonify({
@@ -190,59 +211,58 @@ def login_usuario_controller():
 
 
 def recuperar_senha_controller():
-    try:
-        dados = request.json
-        email = dados.get("email")
+    dados = _ler_json()
+    email = _texto(dados, "email")
 
-        if not email:
-            return jsonify({
-                "erro": "Email é obrigatório"
-            }), 400
-
-        usuario = UsuarioModel.buscar_usuario_email(email)
-
-        if not usuario or usuario.get("ativo") is False:
-            return jsonify({
-                "mensagem": "Se o email estiver cadastrado, o código será enviado"
-            }), 200
-
-        codigo_recuperacao = str(secrets.randbelow(900000) + 100000)
-
-        sucesso = UsuarioModel.salvar_codigo_recuperacao(email, codigo_recuperacao)
-
-        if not sucesso:
-            return jsonify({
-                "erro": "Não foi possível gerar o código de recuperação"
-            }), 500
-
-        msg = Message("Código de Recuperação de Senha", recipients=[email])
-
-        msg.body = f"Olá {usuario['nome']},\n\nSeu código de recuperação de senha é: {codigo_recuperacao}\n\nEste código expira em 5 minutos.\n\nSe você não solicitou a recuperação de senha, ignore este email."
-
-        current_app.extensions['mail'].send(msg)
-
+    if not email:
         return jsonify({
-            "mensagem": "Código de recuperação enviado para o email"
-        }), 200
+            "erro": "Email é obrigatório"
+        }), 400
 
+    try:
+        usuario = UsuarioModel.buscar_usuario_email(email)
     except Exception:
-        current_app.logger.exception("Erro ao recuperar senha")
+        # Falha antes de saber se o e-mail existe: não revela nada sobre a conta.
+        current_app.logger.exception("Erro ao buscar usuário na recuperação de senha")
         return jsonify({
             "erro": "Não foi possível enviar o código"
         }), 500
 
+    if usuario and usuario.get("ativo") is not False:
+        try:
+            codigo_recuperacao = str(secrets.randbelow(900000) + 100000)
+
+            if not UsuarioModel.salvar_codigo_recuperacao(email, codigo_recuperacao):
+                raise RuntimeError("código de recuperação não foi gravado")
+
+            msg = Message("Código de Recuperação de Senha", recipients=[email])
+
+            msg.body = f"Olá {usuario['nome']},\n\nSeu código de recuperação de senha é: {codigo_recuperacao}\n\nEste código expira em 5 minutos.\n\nSe você não solicitou a recuperação de senha, ignore este email."
+
+            current_app.extensions['mail'].send(msg)
+        except Exception:
+            # A falha fica só no log: responder diferente revelaria que a conta existe.
+            current_app.logger.exception("Erro ao enviar código de recuperação de senha")
+
+    return jsonify({
+        "mensagem": MENSAGEM_RECUPERACAO
+    }), 200
+
 
 def validar_codigo_alterar_senha_controller():
     try:
-        dados = request.json
-        email = dados.get("email")
+        dados = _ler_json()
+        email = _texto(dados, "email")
         codigo = dados.get("codigo")
-        nova_senha = dados.get("nova_senha")
+        nova_senha = _texto(dados, "nova_senha")
 
         if not email or not codigo or not nova_senha:
             return jsonify({
                 "erro": "Email, código e nova senha são obrigatórios"
             }), 400
+
+        if len(nova_senha) < SENHA_MINIMA:
+            return jsonify({"erro": MENSAGEM_SENHA_CURTA}), 400
 
         usuario = UsuarioModel.validar_codigo_recuperacao(email, str(codigo))
 

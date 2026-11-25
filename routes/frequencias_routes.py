@@ -13,11 +13,13 @@ frequencias_bp = Blueprint('frequencias', __name__)
 
 
 @frequencias_bp.route('/frequencias', methods=['GET'])
+@jwt_required()
 def listar_frequencias():
     return listar_frequencias_controller()
 
 
 @frequencias_bp.route('/frequencias/turmas/<int:turma_id>', methods=['GET'])
+@jwt_required()
 def buscar_frequencias_turma(turma_id):
     return buscar_frequencias_turma_controller(turma_id)
 

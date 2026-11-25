@@ -1,5 +1,6 @@
 from flask import Flask, g, request
 from flask_cors import CORS
+from werkzeug.middleware.proxy_fix import ProxyFix
 from dotenv import load_dotenv
 from flask_mail import Mail
 from extensions.jwt_config import init_jwt
@@ -24,10 +25,19 @@ from time import perf_counter
 
 load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=True)
 app = Flask(__name__)
+# Um único proxy na frente (Caddy na Oracle ou a borda da Vercel): o IP real do cliente
+# vem do último X-Forwarded-For. Sem isso, o limite de tentativas agrupa todos no IP do proxy.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 app.url_map.strict_slashes = False
 app.json = FluireJSONProvider(app)
 app.logger.setLevel("INFO")
-CORS(app)
+# CORS_ORIGINS: lista separada por vírgula. Produção deve definir o domínio do frontend.
+CORS_ORIGINS = [
+    origem.strip()
+    for origem in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+    if origem.strip()
+]
+CORS(app, origins=CORS_ORIGINS)
 
 
 @app.before_request
@@ -98,4 +108,4 @@ def ratelimit_exceeded(e):
 
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    app.run(debug=os.getenv("FLASK_DEBUG") == "1", host='0.0.0.0', port=5000)

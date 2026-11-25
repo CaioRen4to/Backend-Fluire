@@ -39,6 +39,13 @@ services:
       N8N_REAGENDAMENTO_API_KEY: ${N8N_REAGENDAMENTO_API_KEY:-}
       REAGENDAMENTO_SECRET_KEY: ${REAGENDAMENTO_SECRET_KEY:-}
       REAGENDAMENTO_FRONTEND_URL: ${REAGENDAMENTO_FRONTEND_URL:-}
+      # Obrigatória: sem ela o backend só aceita localhost e o frontend publicado para de funcionar.
+      CORS_ORIGINS: ${CORS_ORIGINS:?defina CORS_ORIGINS com o domínio do frontend}
+      # Limite de tentativas compartilhado entre os 2 workers do gunicorn (banco 1 do Redis; o 0 é da Evolution).
+      RATELIMIT_STORAGE_URI: redis://:${EVOLUTION_REDIS_PASSWORD}@redis:6379/1
+    depends_on:
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=5)"]
       interval: 15s

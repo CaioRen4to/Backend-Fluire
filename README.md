@@ -33,8 +33,8 @@ Requisitos: Git, Python 3.13 e acesso a um PostgreSQL **de desenvolvimento**.
 4. Inicie a API com `python app.py` e confira `GET http://127.0.0.1:5000/health`
    (resposta `{"status":"ok"}`). Esta rota não testa a conexão com o banco.
 
-   `python app.py` liga o modo debug e escuta em todas as interfaces (`0.0.0.0`).
-   Use apenas em rede confiável e nunca em produção.
+   `python app.py` escuta em todas as interfaces (`0.0.0.0`). O modo debug só liga com
+   `FLASK_DEBUG=1`. Use apenas em rede confiável e nunca em produção.
 
 5. Rode os testes, na raiz do repositório:
 
