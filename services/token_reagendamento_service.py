@@ -1,5 +1,7 @@
 import os
+import re
 from datetime import date, datetime, time, timedelta, timezone
+from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import current_app, has_app_context
 from itsdangerous import URLSafeSerializer, BadSignature, BadData
@@ -41,6 +43,8 @@ def normalizar_datetime_sao_paulo(valor):
 class TokenReagendamentoService:
     SALT = "fluire-reagendamento-v1"
     MAX_TOKEN_LENGTH = 512
+    # Tokens assinados sempre contêm ".", então não colidem com o código curto.
+    PADRAO_CODIGO_CURTO = re.compile(r"[A-Za-z0-9_-]{8,16}")
 
     @staticmethod
     def _obter_serializer():
@@ -90,9 +94,9 @@ class TokenReagendamentoService:
         return dt_aula - timedelta(hours=2)
 
     @staticmethod
-    def gerar_token(aluno_id, turma_aluno_id, expira_em):
+    def gerar_token(aluno_id, turma_aluno_id, expira_em, *, novo_envio=False):
         """
-        Gera um token vinculado exclusivamente a aluno_id, turma_aluno_id e expira_em.
+        Gera um token por ocorrência, com identidade nova quando usado num envio.
         """
         if type(aluno_id) is not int or aluno_id <= 0:
             raise ValueError("aluno_id deve ser um inteiro positivo.")
@@ -107,6 +111,8 @@ class TokenReagendamentoService:
             "expira_em": expira_em_sp.isoformat(),
         }
 
+        if novo_envio:
+            payload["envio_id"] = uuid4().hex
         serializer = TokenReagendamentoService._obter_serializer()
         return serializer.dumps(payload)
 
@@ -132,7 +138,13 @@ class TokenReagendamentoService:
         if not isinstance(payload, dict):
             return None
 
-        if set(payload.keys()) != {"aluno_id", "turma_aluno_id", "expira_em"}:
+        campos = {"aluno_id", "turma_aluno_id", "expira_em"}
+        if "envio_id" in payload:
+            envio_id = payload["envio_id"]
+            if not isinstance(envio_id, str) or len(envio_id) != 32:
+                return None
+            campos.add("envio_id")
+        if set(payload) != campos:
             return None
 
         aluno_id = payload.get("aluno_id")
@@ -180,15 +192,32 @@ class TokenReagendamentoService:
         )
 
     @staticmethod
+    def eh_codigo_curto(identificador):
+        return (
+            isinstance(identificador, str)
+            and TokenReagendamentoService.PADRAO_CODIGO_CURTO.fullmatch(identificador) is not None
+        )
+
+    @staticmethod
+    def montar_link_curto(codigo_curto):
+        """
+        Monta a URL pública curta (/r/<codigo>) enviada ao aluno.
+        """
+        return f"{TokenReagendamentoService._url_frontend()}/r/{codigo_curto}"
+
+    @staticmethod
     def montar_link_reagendamento(token):
         """
         Monta a URL pública completa para a página existente de reagendamento no frontend.
         """
+        return f"{TokenReagendamentoService._url_frontend()}/reagendar/{token}"
+
+    @staticmethod
+    def _url_frontend():
         base_url = None
         if has_app_context():
             base_url = current_app.config.get("REAGENDAMENTO_FRONTEND_URL")
         if not base_url:
             base_url = os.getenv("REAGENDAMENTO_FRONTEND_URL", "http://localhost:5173")
 
-        base_url = str(base_url).strip().rstrip("/")
-        return f"{base_url}/reagendar/{token}"
+        return str(base_url).strip().rstrip("/")

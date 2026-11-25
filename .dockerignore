@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+!.env.oracle.example
+venv
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.vscode
+node_modules
+logs
+artifacts/evidence-test-results

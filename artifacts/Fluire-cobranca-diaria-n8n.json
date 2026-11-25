@@ -1,0 +1,655 @@
+{
+  "name": "Fluire - Cobrança diária WhatsApp",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-8h",
+      "name": "Todos os dias às 08h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -2020,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-9h",
+      "name": "Rechecagem às 09h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -2020,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "execute-workflow-trigger",
+      "name": "Gatilho técnico de validação",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -2020,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.EVOLUTION_API_URL + '/instance/connectionState/' + encodeURIComponent($env.EVOLUTION_INSTANCE || 'fluire-local') }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.EVOLUTION_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "conferir-evolution",
+      "name": "Conferir conexão da Evolution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.instance?.state === 'open' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-evolution-conectada",
+      "name": "WhatsApp conectado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -1580,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "WhatsApp desconectado na Evolution. Nenhuma cobrança desta execução foi reservada."
+      },
+      "id": "parar-evolution-desconectada",
+      "name": "Interromper execução sem WhatsApp",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        -1360,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.FLUIRE_BACKEND_URL + '/automacoes/mensalidades/cobrancas' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-API-KEY",
+              "value": "={{ $env.FLUIRE_N8N_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "listar-cobrancas",
+      "name": "Listar cobranças elegíveis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "cobrancas",
+        "options": {}
+      },
+      "id": "separar-cobrancas",
+      "name": "Uma cobrança por item",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        -460,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.FLUIRE_BACKEND_URL + '/automacoes/mensalidades/cobrancas/reservas' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-API-KEY",
+              "value": "={{ $env.FLUIRE_N8N_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ execution_id: 'n8n_' + $execution.id, mensalidade_id: $json.mensalidade_id, recuperar_reserva: $('Rechecagem às 09h').isExecuted }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "reservar",
+      "name": "Reservar cobrança do dia",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.reservado }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-reservada",
+      "name": "Reserva obtida?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -20,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.FLUIRE_BACKEND_URL + '/automacoes/mensalidades/cobrancas/envios/' + $json.reserva_id + '/revalidacao' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-API-KEY",
+              "value": "={{ $env.FLUIRE_N8N_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ execution_id: $json.execution_id, gerar_card: true, pix_disponivel: Boolean($env.FLUIRE_PIX_KEY_CAROL?.trim() || $env.FLUIRE_PIX_KEY_MARIANNA?.trim() || $env.FLUIRE_PIX_KEY?.trim()) }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "revalidar",
+      "name": "Revalidar antes do envio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        200,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.autorizado }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-autorizada",
+      "name": "Envio autorizado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        420,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ typeof $json.cobranca?.telefone === 'string' && /^55\\d{10,11}$/.test($json.cobranca.telefone) && typeof $json.cobranca.saldo === 'string' && /^\\d+\\.\\d{2}$/.test($json.cobranca.saldo) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-dados-validos",
+      "name": "Dados da cobrança válidos?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "Revalidacao sem telefone ou saldo valido. Atualize o backend Fluire antes do workflow."
+      },
+      "id": "bloquear-backend-incompativel",
+      "name": "Interromper envio por dados inválidos",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        880,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.EVOLUTION_API_URL + '/message/' + (typeof $json.card_base64 === 'string' && $json.card_base64.length > 0 ? 'sendMedia' : 'sendText') + '/' + encodeURIComponent($env.EVOLUTION_INSTANCE || 'fluire-local') }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.EVOLUTION_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ (() => {\n  const atual = $json.cobranca;\n  const reserva = $('Reservar cobrança do dia').item.json.cobranca;\n  const nome = (atual.aluno_nome || reserva.aluno_nome || '').trim().split(/\\s+/)[0];\n  const plano = atual.plano_nome || reserva.plano_nome;\n  const data = (atual.vencimento || reserva.vencimento).split('-').reverse().join('/');\n  const saldo = Number(atual.saldo).toLocaleString('pt-BR', {\n    style: 'currency',\n    currency: 'BRL',\n  });\n  const pixCarol = $env.FLUIRE_PIX_KEY_CAROL?.trim();\n  const pixMarianna = $env.FLUIRE_PIX_KEY_MARIANNA?.trim();\n  const pixLegacy = $env.FLUIRE_PIX_KEY?.trim();\n  const mono = '\\u0060\\u0060\\u0060';\n  let blocoPix = '';\n  if (pixCarol && pixMarianna) {\n    blocoPix = '*Chaves Pix para pagamento*\\nCarol:\\n' + mono + pixCarol + mono + '\\nMarianna:\\n' + mono + pixMarianna + mono;\n  } else if (pixCarol) {\n    blocoPix = '*Chave Pix para pagamento*\\nCarol:\\n' + mono + pixCarol + mono;\n  } else if (pixMarianna) {\n    blocoPix = '*Chave Pix para pagamento*\\nMarianna:\\n' + mono + pixMarianna + mono;\n  } else if (pixLegacy) {\n    blocoPix = '*Chave Pix para pagamento*\\n' + mono + pixLegacy + mono;\n  }\n  const comCard = typeof $json.card_base64 === 'string' && $json.card_base64.length > 0;\n  const oi = nome ? 'Oi, *' + nome + '*!' : 'Oi!';\n  const lembrete = comCard\n    ? oi + ' Segue o lembrete da sua mensalidade na *Fluire*.'\n    : oi + ' Aqui é a *Fluire*. Seu plano *' + plano + '* vence hoje, *' + data\n      + '*. O saldo em aberto é de *' + saldo + '*.';\n  const mensagem = [\n    lembrete,\n    blocoPix,\n    '*Já paguei* · se puder, envie o comprovante por aqui.\\n'\n      + '*Vou pagar pessoalmente* · para acertar na recepção.',\n    'Qualquer dúvida, é só chamar. Até a próxima aula!\\n*Equipe Fluire*',\n  ].filter(Boolean).join('\\n\\n');\n  if (!comCard) return JSON.stringify({ number: atual.telefone, text: mensagem });\n  return JSON.stringify({\n    number: atual.telefone,\n    mediatype: 'image',\n    mimetype: 'image/png',\n    fileName: 'lembrete-fluire.png',\n    media: $json.card_base64,\n    caption: mensagem,\n  });\n})() }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "evolution-enviar",
+      "name": "Enviar pela Evolution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -160
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ typeof $json.key?.id === 'string' && $json.key.id.trim().length > 0 && $json.key.id.trim().length <= 255 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-aceite-valido",
+      "name": "Evolution retornou ID?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.FLUIRE_BACKEND_URL + '/automacoes/mensalidades/cobrancas/envios/' + $('Reservar cobrança do dia').item.json.reserva_id + '/aceite' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-API-KEY",
+              "value": "={{ $env.FLUIRE_N8N_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ execution_id: $('Reservar cobrança do dia').item.json.execution_id, message_id: $json.key.id.trim() }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "registrar-aceite",
+      "name": "Registrar aceite da Evolution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.FLUIRE_BACKEND_URL + '/automacoes/mensalidades/cobrancas/envios/' + $('Reservar cobrança do dia').item.json.reserva_id + '/falha' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-API-KEY",
+              "value": "={{ $env.FLUIRE_N8N_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ execution_id: $('Reservar cobrança do dia').item.json.execution_id, motivo: ['ECONNABORTED', 'ETIMEDOUT', 'ESOCKETTIMEDOUT'].includes($json.error?.code) ? 'timeout' : ($json.error ? 'erro_api' : 'resposta_ambigua') }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "registrar-falha",
+      "name": "Registrar falha ambígua",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1300,
+        20
+      ]
+    }
+  ],
+  "connections": {
+    "Todos os dias às 08h": {
+      "main": [
+        [
+          {
+            "node": "Conferir conexão da Evolution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rechecagem às 09h": {
+      "main": [
+        [
+          {
+            "node": "Conferir conexão da Evolution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gatilho técnico de validação": {
+      "main": [
+        [
+          {
+            "node": "Conferir conexão da Evolution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conferir conexão da Evolution": {
+      "main": [
+        [
+          {
+            "node": "WhatsApp conectado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp conectado?": {
+      "main": [
+        [
+          {
+            "node": "Listar cobranças elegíveis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Interromper execução sem WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Listar cobranças elegíveis": {
+      "main": [
+        [
+          {
+            "node": "Uma cobrança por item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Uma cobrança por item": {
+      "main": [
+        [
+          {
+            "node": "Reservar cobrança do dia",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reservar cobrança do dia": {
+      "main": [
+        [
+          {
+            "node": "Reserva obtida?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserva obtida?": {
+      "main": [
+        [
+          {
+            "node": "Revalidar antes do envio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Revalidar antes do envio": {
+      "main": [
+        [
+          {
+            "node": "Envio autorizado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Envio autorizado?": {
+      "main": [
+        [
+          {
+            "node": "Dados da cobrança válidos?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Dados da cobrança válidos?": {
+      "main": [
+        [
+          {
+            "node": "Enviar pela Evolution",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Interromper envio por dados inválidos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar pela Evolution": {
+      "main": [
+        [
+          {
+            "node": "Evolution retornou ID?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Registrar falha ambígua",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evolution retornou ID?": {
+      "main": [
+        [
+          {
+            "node": "Registrar aceite da Evolution",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Registrar falha ambígua",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo"
+  },
+  "active": false,
+  "versionId": "81c027c9-91e9-4d44-9380-a6fe94a3e6d3",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

@@ -1,6 +1,6 @@
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import timedelta
 from flask import request, jsonify, current_app
 import requests
 
@@ -13,11 +13,11 @@ from models.turmas_aluno_model import (
     aluno_programado_na_data,
     _formatar_resumo_aula,
 )
+from models.reagendamento_envio_model import ReagendamentoEnvioModel
 from services.token_reagendamento_service import (
     TokenReagendamentoService,
     agora_sao_paulo,
     normalizar_datetime_sao_paulo,
-    obter_fuso_sao_paulo,
 )
 
 PADRAO_AULA_ID_COMPOSTO = re.compile(r"^(\d+)-(\d{4}-\d{2}-\d{2})$")
@@ -136,9 +136,19 @@ def _extrair_destino_payload(dados):
     return nova_turma_id, nova_data
 
 
+def _resolver_token(identificador):
+    """
+    Converte o código curto no token assinado; tokens longos (links antigos) passam direto.
+    A assinatura e a expiração continuam sendo conferidas por validar_token.
+    """
+    if TokenReagendamentoService.eh_codigo_curto(identificador):
+        return ReagendamentoEnvioModel.buscar_token_por_codigo_curto(identificador)
+    return identificador
+
+
 def consultar_reagendamento_controller(token):
     try:
-        payload = TokenReagendamentoService.validar_token(token)
+        payload = TokenReagendamentoService.validar_token(_resolver_token(token))
         if not payload:
             return jsonify({
                 "erro": "Link de reagendamento inválido ou expirado."
@@ -193,7 +203,7 @@ def consultar_reagendamento_controller(token):
 
 def listar_opcoes_reagendamento_controller(token):
     try:
-        payload = TokenReagendamentoService.validar_token(token)
+        payload = TokenReagendamentoService.validar_token(_resolver_token(token))
         if not payload:
             return jsonify({
                 "erro": "Link de reagendamento inválido ou expirado."
@@ -234,7 +244,7 @@ def listar_opcoes_reagendamento_controller(token):
 
 def confirmar_reagendamento_controller(token):
     try:
-        payload = TokenReagendamentoService.validar_token(token)
+        payload = TokenReagendamentoService.validar_token(_resolver_token(token))
         if not payload:
             return jsonify({
                 "erro": "Link de reagendamento inválido ou expirado."
@@ -319,6 +329,7 @@ def listar_reagendamentos_automacao_controller():
         resultado = TurmasAlunoModel.listar_elegiveis_reagendamento_n8n(
             agora_sp=agora_ref,
             janela_minutos=janela_minutos,
+            retomar_vespera=request.args.get("retomar_vespera") == "1",
         )
         return jsonify(resultado), 200
 
@@ -348,7 +359,6 @@ def gerar_link_reagendamento_automacao_controller():
             return jsonify({"erro": "Agendamento, turma ou aluno inativo."}), 409
 
         agora_ref = agora_sao_paulo()
-        fuso = obter_fuso_sao_paulo()
 
         data_raw = dados.get("data")
         if data_raw is not None:
@@ -390,8 +400,7 @@ def gerar_link_reagendamento_automacao_controller():
 
         h_ini = normalizar_horario(contexto["horario_inicio"])
         h_fim = normalizar_horario(contexto["horario_fim"])
-        dt_aula = datetime.combine(data_aula, h_ini, tzinfo=fuso)
-        expira_em = dt_aula - timedelta(hours=2)
+        expira_em = TokenReagendamentoService.calcular_expiracao(data_aula, h_ini)
 
         if agora_ref >= expira_em:
             return jsonify({
