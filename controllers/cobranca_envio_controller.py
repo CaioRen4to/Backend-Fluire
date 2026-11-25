@@ -1,6 +1,8 @@
 import re
+from base64 import b64encode
 from flask import request, jsonify, current_app
 from models.cobranca_envio_model import CobrancaEnvioModel
+from services.cobranca_card_service import gerar_card_cobranca
 from services.financeiro_service import FinanceiroService
 
 
@@ -20,16 +22,24 @@ def reservar_cobranca_controller():
         mensalidade_id = dados.get('mensalidade_id')
         if type(mensalidade_id) is not int or not 0 < mensalidade_id < 2**63:
             raise ValueError('mensalidade_id inválido.')
+        recuperar_reserva = dados.get('recuperar_reserva', False)
+        if not isinstance(recuperar_reserva, bool):
+            raise ValueError('recuperar_reserva deve ser booleano.')
         # Sempre reconsulta a elegibilidade de hoje; dados do cliente não são usados para cobrar.
         resultado = FinanceiroService.listar_cobrancas_automacao_service()
         cobranca = next((c for c in resultado['cobrancas'] if c['mensalidade_id'] == mensalidade_id), None)
         if cobranca is None:
             return jsonify(reservado=False, motivo='nao_elegivel'), 200
-        reserva_id = CobrancaEnvioModel.reservar(mensalidade_id, resultado['data_referencia'], execution_id)
+        data_referencia = resultado['data_referencia']
+        reserva_id = CobrancaEnvioModel.reservar(mensalidade_id, data_referencia, execution_id)
+        if reserva_id is None and recuperar_reserva:
+            reserva_id = CobrancaEnvioModel.recuperar_reserva_do_primeiro_horario(
+                mensalidade_id, data_referencia, execution_id
+            )
         if reserva_id is None:
             return jsonify(reservado=False, motivo='ja_reservada'), 200
         return jsonify(reservado=True, reserva_id=reserva_id, execution_id=execution_id,
-                       data_referencia=resultado['data_referencia'], cobranca=cobranca), 200
+                       data_referencia=data_referencia, cobranca=cobranca), 200
     except ValueError as error:
         return jsonify(erro=str(error)), 400
     except Exception:
@@ -39,10 +49,33 @@ def reservar_cobranca_controller():
 
 def revalidar_cobranca_controller(reserva_id):
     try:
-        _, execution_id = _dados()
-        autorizado = CobrancaEnvioModel.revalidar(reserva_id, execution_id)
-        # True é autorização consumível uma única vez; respostas posteriores são false.
-        return jsonify(autorizado=autorizado), 200
+        dados, execution_id = _dados()
+        gerar_card = dados.get('gerar_card', False)
+        pix_disponivel = dados.get('pix_disponivel', False)
+        if type(gerar_card) is not bool or type(pix_disponivel) is not bool:
+            raise ValueError('gerar_card e pix_disponivel devem ser booleanos.')
+
+        cobranca = CobrancaEnvioModel.revalidar(reserva_id, execution_id)
+        if cobranca is None:
+            return jsonify(autorizado=False), 200
+
+        resposta = {'autorizado': True, 'cobranca': cobranca}
+        if gerar_card:
+            resposta['card_base64'] = None
+            # A autorização já foi consumida e a transação fechada. Uma falha visual
+            # deixa o n8n enviar texto com os mesmos dados revalidados.
+            try:
+                png = gerar_card_cobranca(
+                    nome=cobranca['aluno_nome'],
+                    plano=cobranca['plano_nome'],
+                    vencimento=cobranca['vencimento'],
+                    saldo=cobranca['saldo'],
+                    pix_disponivel=pix_disponivel,
+                )
+                resposta['card_base64'] = b64encode(png).decode('ascii')
+            except Exception as error:
+                current_app.logger.warning('Card de cobrança indisponível (%s).', type(error).__name__)
+        return jsonify(resposta), 200
     except ValueError as error:
         return jsonify(erro=str(error)), 400
     except Exception:

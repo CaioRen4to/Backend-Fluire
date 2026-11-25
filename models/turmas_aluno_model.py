@@ -683,47 +683,55 @@ class TurmasAlunoModel:
             connection.close()
 
     @staticmethod
-    def buscar_contexto_reagendamento(vinculo_id):
-        connection = get_connection()
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    SELECT ta.id, ta.turma_id, ta.aluno_id, ta.tipo_recorrencia,
-                           ta.dias_semana, ta.dia_mes, ta.data_inicio, ta.data_fim, ta.ativo,
-                           ta.created_by, ta.updated_by, ta.created_at, ta.updated_at,
-                           t.nome AS turma_nome, t.usuario_id, t.horario_inicio, t.horario_fim,
-                           t.tipo_recorrencia AS turma_tipo_recorrencia,
-                           t.dias_semana AS turma_dias_semana,
-                           t.dia_mes AS turma_dia_mes,
-                           t.data_inicio AS turma_data_inicio,
-                           t.data_fim AS turma_data_fim,
-                           t.capacidade_maxima,
-                           t.ativo AS turma_ativa,
-                           t.updated_at AS turma_updated_at,
-                           al.nome AS aluno_nome, al.email, al.telefone,
-                           COALESCE(al.ativo, TRUE) AS aluno_ativo,
-                           u.nome AS professor_nome,
-                           ARRAY(
-                               SELECT ex.data_inicio
-                               FROM public.turmas_aluno ex
-                               WHERE ex.turma_id = ta.turma_id
-                                 AND ex.aluno_id = ta.aluno_id
-                                 AND ex.ativo = FALSE
-                                 AND ex.tipo_recorrencia = 'reposicao'
-                                 AND ex.data_inicio = ex.data_fim
-                           ) AS datas_reagendadas
-                    FROM public.turmas_aluno ta
-                    INNER JOIN public.turmas t ON ta.turma_id = t.id
-                    INNER JOIN public.alunos al ON ta.aluno_id = al.id
-                    LEFT JOIN public.usuarios u ON t.usuario_id = u.id
-                    WHERE ta.id = %s
-                    """,
-                    (vinculo_id,),
-                )
-                return cursor.fetchone()
-        finally:
-            connection.close()
+    def buscar_contexto_reagendamento(vinculo_id, cursor=None):
+        if cursor is None:
+            connection = get_connection()
+            try:
+                with connection.cursor() as cursor_interno:
+                    return TurmasAlunoModel.buscar_contexto_reagendamento(vinculo_id, cursor=cursor_interno)
+            finally:
+                connection.close()
+
+        cursor.execute(
+            """
+            SELECT ta.id, ta.turma_id, ta.aluno_id, ta.tipo_recorrencia,
+                   ta.dias_semana, ta.dia_mes, ta.data_inicio, ta.data_fim, ta.ativo,
+                   ta.created_by, ta.updated_by, ta.created_at, ta.updated_at,
+                   t.nome AS turma_nome, t.usuario_id, t.horario_inicio, t.horario_fim,
+                   t.tipo_recorrencia AS turma_tipo_recorrencia,
+                   t.dias_semana AS turma_dias_semana,
+                   t.dia_mes AS turma_dia_mes,
+                   t.data_inicio AS turma_data_inicio,
+                   t.data_fim AS turma_data_fim,
+                   t.capacidade_maxima,
+                   t.ativo AS turma_ativa,
+                   t.updated_at AS turma_updated_at,
+                   al.nome AS aluno_nome, al.email, al.telefone,
+                   COALESCE(al.ativo, TRUE) AS aluno_ativo,
+                   u.nome AS professor_nome,
+                   ARRAY(
+                       SELECT ex.data_inicio
+                       FROM public.turmas_aluno ex
+                       WHERE ex.turma_id = ta.turma_id
+                         AND ex.aluno_id = ta.aluno_id
+                         AND ex.ativo = FALSE
+                         AND ex.tipo_recorrencia = 'reposicao'
+                         AND ex.data_inicio = ex.data_fim
+                   ) AS datas_reagendadas,
+                    ARRAY(
+                        SELECT rc.inicio_original
+                        FROM automacoes.reagendamento_consumos rc
+                        WHERE rc.turma_aluno_id = ta.id
+                    ) AS inicios_reagendados
+            FROM public.turmas_aluno ta
+            INNER JOIN public.turmas t ON ta.turma_id = t.id
+            INNER JOIN public.alunos al ON ta.aluno_id = al.id
+            LEFT JOIN public.usuarios u ON t.usuario_id = u.id
+            WHERE ta.id = %s
+            """,
+            (vinculo_id,),
+        )
+        return cursor.fetchone()
 
     @staticmethod
     def _foi_reagendado_pelo_aluno_no_mesmo_dia(vinculo_row, turma_row, horario_token, dt_aula_token):
@@ -774,6 +782,8 @@ class TurmasAlunoModel:
             else agora_sao_paulo()
         )
         data_token, horario_token, dt_aula_token = TokenReagendamentoService.extrair_referencia_original(payload_token)
+        if dt_aula_token in (contexto.get("inicios_reagendados") or []):
+            raise ReagendamentoJaRealizadoError("Este link de reagendamento já foi utilizado.")
 
         turma_info = {
             "id": contexto["turma_id"],
@@ -813,7 +823,7 @@ class TurmasAlunoModel:
         horario_inicio_banco = normalizar_horario(contexto["horario_inicio"])
         fuso = obter_fuso_sao_paulo()
         dt_aula_banco = datetime.combine(data_token, horario_inicio_banco, tzinfo=fuso)
-        expira_em_banco = dt_aula_banco - timedelta(hours=2)
+        expira_em_banco = TokenReagendamentoService.calcular_expiracao(data_token, horario_inicio_banco)
 
         if agora_ref >= expira_em_banco:
             raise PrazoReagendamentoExpiradoError(
@@ -1081,6 +1091,19 @@ class TurmasAlunoModel:
                     ignorar_vinculo_id=ignorar_id,
                 )
 
+                _, _, inicio_original = TokenReagendamentoService.extrair_referencia_original(payload_token)
+                cursor.execute(
+                    """
+                    INSERT INTO automacoes.reagendamento_consumos (turma_aluno_id, inicio_original)
+                    VALUES (%s, %s)
+                    ON CONFLICT DO NOTHING
+                    RETURNING turma_aluno_id
+                    """,
+                    (vinculo_id, inicio_original),
+                )
+                if not cursor.fetchone():
+                    raise ReagendamentoJaRealizadoError("Este link de reagendamento já foi utilizado.")
+
                 if tipo_vinculo in TIPOS_RECORRENCIA_FIXA_ALUNO:
                     cursor.execute(
                         """
@@ -1173,7 +1196,7 @@ class TurmasAlunoModel:
             connection.close()
 
     @staticmethod
-    def listar_elegiveis_reagendamento_n8n(agora_sp=None, janela_minutos=5):
+    def listar_elegiveis_reagendamento_n8n(agora_sp=None, janela_minutos=5, retomar_vespera=False):
         agora_ref = (
             normalizar_datetime_sao_paulo(agora_sp)
             if agora_sp is not None
@@ -1183,7 +1206,8 @@ class TurmasAlunoModel:
         inicio_janela = agora_ref - timedelta(minutes=janela_minutos)
         hoje = agora_ref.date()
         amanha = (agora_ref + timedelta(hours=24)).date()
-        datas_candidatas = sorted({hoje, amanha})
+        datas_candidatas = [amanha] if retomar_vespera else sorted({hoje, amanha})
+        envios_bloqueados = set()
 
         connection = get_connection()
         try:
@@ -1229,6 +1253,19 @@ class TurmasAlunoModel:
                     (amanha, hoje),
                 )
                 registros = cursor.fetchall() or []
+                cursor.execute(
+                    """
+                    SELECT turma_aluno_id, data_aula
+                    FROM automacoes.reagendamento_envios
+                    WHERE data_aula BETWEEN %s AND %s
+                      AND (status <> 'reservado'
+                        OR reservado_em > clock_timestamp() - interval '2 minutes')
+                    """,
+                    (datas_candidatas[0], datas_candidatas[-1]),
+                )
+                envios_bloqueados = {
+                    (row["turma_aluno_id"], row["data_aula"]) for row in cursor.fetchall()
+                }
         finally:
             connection.close()
 
@@ -1263,7 +1300,10 @@ class TurmasAlunoModel:
             tipo_reg = (reg.get("tipo_recorrencia") or "semanal").lower()
 
             for data_alvo in datas_candidatas:
-                if data_alvo in datas_notificadas:
+                if (
+                    data_alvo in datas_notificadas
+                    or (reg["turma_aluno_id"], data_alvo) in envios_bloqueados
+                ):
                     continue
                 if not turma_ocorre_na_data(turma_dict, data_alvo):
                     continue
@@ -1276,7 +1316,7 @@ class TurmasAlunoModel:
                     continue
 
                 dt_aula = datetime.combine(data_alvo, h_ini, tzinfo=fuso)
-                expira_em = dt_aula - timedelta(hours=2)
+                expira_em = TokenReagendamentoService.calcular_expiracao(data_alvo, h_ini)
 
                 if agora_ref >= expira_em or dt_aula > (agora_ref + timedelta(hours=24)):
                     continue
@@ -1295,7 +1335,10 @@ class TurmasAlunoModel:
                 momento_registro = max(timestamps_criacao) if timestamps_criacao else dt_envio_24h
                 instante_disparo = max(dt_envio_24h, momento_registro)
 
-                if not (inicio_janela < instante_disparo <= agora_ref):
+                if retomar_vespera:
+                    if instante_disparo > agora_ref:
+                        continue
+                elif not (inicio_janela < instante_disparo <= agora_ref):
                     continue
 
                 telefone_limpo = "".join(
