@@ -20,6 +20,15 @@ class LeituraProtegidaJWTTest(unittest.TestCase):
         self.client = app.test_client()
         with app.app_context():
             self.token = create_access_token(identity="1")
+        # Sprint 2: toda rota com JWT confere no banco se a conta está ativa (aqui simulado).
+        self._conta = patch(
+            "extensions.perfis.UsuarioModel.buscar_usuario_id",
+            return_value={"id": 1, "ativo": True, "perfil": "admin"},
+        )
+        self._conta.start()
+
+    def tearDown(self):
+        self._conta.stop()
 
     def test_rotas_de_leitura_exigem_token(self):
         for url, _ in ROTAS_PROTEGIDAS:

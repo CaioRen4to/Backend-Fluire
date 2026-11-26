@@ -2,7 +2,9 @@
 from flask import request, jsonify, current_app
 from flask_jwt_extended import create_access_token, get_jwt_identity
 from models.usuario_model import UsuarioModel
-from extensions.perfis import PERFIL_DEV, PERFIL_PROFESSOR, PERFIS_ATRIBUIVEIS, PERFIS_GESTAO, perfil_usuario_logado
+from extensions.perfis import (
+    PERFIL_ADMIN, PERFIL_DEV, PERFIL_PROFESSOR, PERFIS_ATRIBUIVEIS, PERFIS_GESTAO, perfil_usuario_logado,
+)
 import bcrypt
 from utils.validacao import ErroValidacao, validar_email
 from flask_mail import Message
@@ -13,6 +15,8 @@ SENHA_MINIMA = 8
 MENSAGEM_SENHA_CURTA = f"A senha deve ter pelo menos {SENHA_MINIMA} caracteres"
 # Mesma resposta exista ou não o e-mail: não revela quem tem conta.
 MENSAGEM_RECUPERACAO = "Se o email estiver cadastrado, o código será enviado"
+# Hierarquia (Sprint 2): dev cria e altera admins; admin gerencia professores.
+MENSAGEM_SO_DEV_ADMIN = "Somente a equipe de desenvolvimento cria ou altera contas de administrador"
 
 
 def _ler_json():
@@ -111,6 +115,9 @@ def criar_usuario_controller():
             "erro": "Perfil inválido. Use admin ou professor"
         }), 400
 
+    if perfil == PERFIL_ADMIN and perfil_usuario_logado() != PERFIL_DEV:
+        return jsonify({"erro": MENSAGEM_SO_DEV_ADMIN}), 403
+
     nome, email, senha, erro_resp = _validar_campos_novo_usuario(dados)
     if erro_resp:
         return erro_resp
@@ -198,6 +205,9 @@ def alterar_perfil_usuario_controller(id):
     if alvo.get("perfil") == PERFIL_DEV:
         return jsonify({"erro": "Contas dev não podem ter o perfil alterado"}), 403
 
+    if PERFIL_ADMIN in (perfil, alvo.get("perfil")) and perfil_usuario_logado() != PERFIL_DEV:
+        return jsonify({"erro": MENSAGEM_SO_DEV_ADMIN}), 403
+
     try:
         if not UsuarioModel.alterar_perfil(id, perfil):
             return jsonify({"erro": "Usuário não encontrado"}), 404
@@ -208,6 +218,37 @@ def alterar_perfil_usuario_controller(id):
     except Exception:
         current_app.logger.exception("Erro ao alterar perfil do usuário")
         return jsonify({"erro": "Não foi possível alterar o perfil"}), 500
+
+
+def alterar_ativo_usuario_controller(id):
+    # Rota protegida por @perfil_requerido(admin, dev). Admin gerencia professores; dev também gerencia admins.
+    ativo = _ler_json().get("ativo")
+    if not isinstance(ativo, bool):
+        return jsonify({"erro": "Informe ativo como true ou false"}), 400
+
+    if usuario_logado_pode_alterar(id):
+        return jsonify({"erro": "Você não pode alterar o acesso da sua própria conta"}), 403
+
+    alvo = UsuarioModel.buscar_usuario_id(id)
+    if not alvo:
+        return jsonify({"erro": "Usuário não encontrado"}), 404
+
+    if alvo.get("perfil") == PERFIL_DEV:
+        return jsonify({"erro": "Contas dev não podem ter o acesso alterado"}), 403
+
+    if alvo.get("perfil") == PERFIL_ADMIN and perfil_usuario_logado() != PERFIL_DEV:
+        return jsonify({"erro": MENSAGEM_SO_DEV_ADMIN}), 403
+
+    try:
+        if not UsuarioModel.alterar_ativo(id, ativo):
+            return jsonify({"erro": "Usuário não encontrado"}), 404
+        return jsonify({
+            "mensagem": "Acesso do usuário ativado" if ativo else "Acesso do usuário desativado",
+            "usuario": {"id": id, "ativo": ativo}
+        }), 200
+    except Exception:
+        current_app.logger.exception("Erro ao alterar o acesso do usuário")
+        return jsonify({"erro": "Não foi possível alterar o acesso do usuário"}), 500
 
 
 def atualizar_usuario_controller(id):
@@ -315,7 +356,8 @@ def login_usuario_controller():
                 "erro": "Este usuário foi desativado. Entre em contato com a administração."
             }), 403
 
-        token = create_access_token(identity=str(usuario["id"]))
+        # O perfil no token é só informativo: a autorização sempre relê o perfil no banco.
+        token = create_access_token(identity=str(usuario["id"]), additional_claims={"perfil": usuario.get("perfil")})
 
         return jsonify({
             "mensagem": "Login realizado com sucesso",

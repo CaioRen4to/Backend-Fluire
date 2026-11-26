@@ -31,6 +31,25 @@ def perfil_usuario_logado():
     return perfil
 
 
+def registrar_verificacao_de_conta(jwt):
+    """Toda rota com JWT confere no banco se a conta segue ativa (o token vale 1 dia)."""
+
+    @jwt.token_in_blocklist_loader
+    def _conta_inativa(_cabecalho, payload):
+        identidade = payload.get("sub")
+        if identidade is None or not str(identidade).isdigit():
+            return True
+        usuario = UsuarioModel.buscar_usuario_id(int(identidade))
+        ativa = bool(usuario) and usuario.get("ativo") is not False
+        # Reaproveitado por perfil_usuario_logado(), sem segunda consulta.
+        g.perfil_usuario = usuario.get("perfil") if ativa else None
+        return not ativa
+
+    @jwt.revoked_token_loader
+    def _resposta_conta_inativa(_cabecalho, _payload):
+        return jsonify({"erro": "Sessão encerrada: usuário inativo ou removido. Faça login novamente."}), 401
+
+
 def perfil_requerido(*perfis):
     """Usar sempre abaixo de @jwt_required()."""
     def decorator(fn):

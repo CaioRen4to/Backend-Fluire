@@ -25,6 +25,12 @@ def criar_professor():
 def usuario_logado():
     return usuario_logado_controller()
 
+@usuarios_bp.route("/usuarios/<int:id>/ativo", methods=["PATCH"])
+@jwt_required()
+@perfil_requerido(*PERFIS_GESTAO)
+def alterar_ativo_usuario(id):
+    return alterar_ativo_usuario_controller(id)
+
 @usuarios_bp.route("/usuarios/<int:id>/perfil", methods=["PATCH"])
 @jwt_required()
 @perfil_requerido(*PERFIS_GESTAO)

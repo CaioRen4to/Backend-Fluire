@@ -278,7 +278,8 @@ class PerfisUsuariosTestCase(unittest.TestCase):
 
         self.banco[98] = {"id": 98, "nome": "Inativo", "email": "inativo@fluire.com", "ativo": False, "perfil": "admin"}
         r_inativo = self.client.get("/dashboard", headers=self.headers(98))
-        self.assertEqual(r_inativo.status_code, 403)
+        # Conta inativa perde a sessão em qualquer rota com JWT (401), antes de chegar à checagem de perfil.
+        self.assertEqual(r_inativo.status_code, 401)
 
     def test_3_e_4_acesso_a_financeiro_e_gestao_professores(self):
         # 3. Professor não acessa rotas financeiras nem rotas de criação/gestão de professores/usuários
@@ -373,13 +374,17 @@ class PerfisUsuariosTestCase(unittest.TestCase):
         h_prof = self.headers(2)
         h_dev = self.headers(3)
 
-        # 8. Admin pode alternar entre Admin e Professor, mas NÃO pode criar, promover, rebaixar, editar ou excluir Dev
+        # 8. Hierarquia do plano (Sprint 2): só dev promove ou rebaixa admin; admin não mexe em contas dev.
         self.assertEqual(
             self.client.patch("/usuarios/2/perfil", headers=h_admin, json={"perfil": "admin"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch("/usuarios/2/perfil", headers=h_dev, json={"perfil": "admin"}).status_code,
             200,
         )
         self.assertEqual(
-            self.client.patch("/usuarios/2/perfil", headers=h_admin, json={"perfil": "professor"}).status_code,
+            self.client.patch("/usuarios/2/perfil", headers=h_dev, json={"perfil": "professor"}).status_code,
             200,
         )
         self.assertEqual(

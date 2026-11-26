@@ -96,6 +96,23 @@ class UsuarioModel:
             connection.close()
 
     @staticmethod
+    def alterar_ativo(id, ativo):
+        # Ativa ou desativa o acesso. Nunca altera uma conta 'dev'.
+        if not isinstance(ativo, bool):
+            raise ValueError("ativo deve ser booleano")
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE usuarios SET ativo = %s WHERE id = %s AND perfil <> 'dev'",
+                    (ativo, id)
+                )
+                connection.commit()
+                return cursor.rowcount > 0
+        finally:
+            connection.close()
+
+    @staticmethod
     def atualizar_usuario(id, nome, email, senha_hash=None):
         # Nunca altera o perfil em uma atualização comum de dados cadastrais.
         connection = get_connection()
