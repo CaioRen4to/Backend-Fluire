@@ -1,22 +1,31 @@
-from flask import request, jsonify
+from flask import request, jsonify, current_app
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from models.alunos_model import *
+from utils.validacao import ErroValidacao, validar_email, validar_nome, validar_telefone
+
+
+def _validar_dados_aluno(dados):
+    return (
+        validar_nome(dados.get("nome")),
+        validar_telefone(dados.get("telefone")),
+        validar_email(dados.get("email")),
+    )
 
 @jwt_required()
 def criar_aluno_controller():
     dados = request.json or {}
-    nome = (dados.get("nome") or "").strip()
-    email = (dados.get("email") or "").strip() or None
-    telefone = (dados.get("telefone") or "").strip() or None
     usuario_logado_id = get_jwt_identity()
 
-    if not nome:
-        return jsonify({"erro": "Nome obrigatório"}), 400
+    try:
+        nome, telefone, email = _validar_dados_aluno(dados)
+    except ErroValidacao as e:
+        return jsonify(e.corpo()), 400
     try:
         aluno_id = AlunosModel.criar_aluno(nome, telefone, email, usuario_logado_id)
         return jsonify({"mensagem": "Aluno criado com sucesso", "id": aluno_id}), 201
-    except Exception as e:
-        return jsonify({"erro": str(e)}), 400
+    except Exception:
+        current_app.logger.exception("Erro ao criar aluno")
+        return jsonify({"erro": "Não foi possível criar o aluno."}), 500
 
 
 def buscar_todos_alunos_controller():
@@ -34,13 +43,12 @@ def buscar_aluno_por_id_controller(id):
 @jwt_required()
 def atualizar_aluno_controller(id):
     dados = request.json or {}
-    nome = (dados.get("nome") or "").strip()
-    email = (dados.get("email") or "").strip() or None
-    telefone = (dados.get("telefone") or "").strip() or None
     usuario_logado_id = get_jwt_identity()
 
-    if not nome:
-        return jsonify({"erro": "Nome obrigatório"}), 400
+    try:
+        nome, telefone, email = _validar_dados_aluno(dados)
+    except ErroValidacao as e:
+        return jsonify(e.corpo()), 400
     aluno_existente = AlunosModel.buscar_aluno_por_id(id)
     if not aluno_existente:
         return jsonify({"erro": "Aluno não encontrado"}), 404
@@ -50,8 +58,9 @@ def atualizar_aluno_controller(id):
         if sucesso:
             return jsonify({"mensagem": "Aluno atualizado com sucesso"}), 200
         return jsonify({"erro": "Aluno não encontrado"}), 404
-    except Exception as e:
-        return jsonify({"erro": str(e)}), 400
+    except Exception:
+        current_app.logger.exception("Erro ao atualizar aluno")
+        return jsonify({"erro": "Não foi possível atualizar o aluno."}), 500
 
 
 @jwt_required()
@@ -71,8 +80,9 @@ def deletar_aluno_controller(id):
         if sucesso:
             return jsonify({"mensagem": "Aluno deletado com sucesso"}), 200
         return jsonify({"erro": "Aluno não encontrado"}), 404
-    except Exception as e:
-        return jsonify({"erro": str(e)}), 400
+    except Exception:
+        current_app.logger.exception("Erro ao excluir aluno")
+        return jsonify({"erro": "Não foi possível excluir o aluno."}), 500
 
 
 def buscar_aluno_por_nome_controller(nome):
