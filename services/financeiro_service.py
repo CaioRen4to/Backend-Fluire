@@ -47,6 +47,14 @@ class FinanceiroService:
         
     @staticmethod
     def contratar_aluno(aluno_id, dados):
+        plano_id, inicio_em, dia_vencimento = FinanceiroService.validar_contrato(dados)
+        return FinanceiroModel.contratar_aluno(
+            aluno_id, plano_id, inicio_em, dia_vencimento
+        )
+
+    @staticmethod
+    def validar_contrato(dados):
+        """Valida plano_id, inicio_em e dia_vencimento. Retorna (plano_id, inicio_em, dia_vencimento)."""
         if not isinstance(dados, dict):
             raise ValueError("Envie os dados do contrato em JSON")
 
@@ -67,9 +75,7 @@ class FinanceiroService:
         if inicio_em.day != 1:
             raise ValueError("O ciclo deve começar no primeiro dia do mês")
 
-        return FinanceiroModel.contratar_aluno(
-            aluno_id, plano_id, inicio_em, dia_vencimento
-        )
+        return plano_id, inicio_em, dia_vencimento
         
     @staticmethod
     def _valor_monetario(valor):

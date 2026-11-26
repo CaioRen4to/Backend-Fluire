@@ -43,118 +43,125 @@ class FinanceiroModel:
         finally:
             connection.close()
             
-    @staticmethod  
+    @staticmethod
     def contratar_aluno(aluno_id, plano_id, inicio_em, dia_vencimento):
         connection = get_connection()
 
         try:
             with connection.cursor() as cursor:
-                cursor.execute(
-                    "SELECT id FROM public.alunos WHERE id = %s FOR UPDATE",
-                    (aluno_id,),
+                contrato = FinanceiroModel.contratar_aluno_no_cursor(
+                    cursor, aluno_id, plano_id, inicio_em, dia_vencimento
                 )
-                if not cursor.fetchone():
-                    raise RecursoNaoEncontrado("Aluno não encontrado")
-
-                cursor.execute("""
-                    SELECT id, duracao_meses, valor_ciclo
-                    FROM public.planos
-                    WHERE id = %s AND ativo = true
-                    FOR SHARE
-                """, (plano_id,))
-                plano = cursor.fetchone()
-
-                if not plano:
-                    raise RecursoNaoEncontrado("Plano ativo não encontrado")
-
-                duracao = plano["duracao_meses"]
-                valor_ciclo = plano["valor_ciclo"]
-                fim_em = primeiro_dia_outro_mes(
-                    inicio_em, duracao
-                ) - timedelta(days=1)
-
-                cursor.execute("""
-                    SELECT id
-                    FROM public.aluno_planos
-                    WHERE aluno_id = %s
-                      AND situacao = 'ativo'
-                      AND inicio_em <= %s
-                      AND (fim_em IS NULL OR fim_em >= %s)
-                    LIMIT 1
-                """, (aluno_id, fim_em, inicio_em))
-
-                if cursor.fetchone():
-                    raise ContratoSobreposto(
-                        "Aluno já possui um plano ativo nesse período"
-                    )
-
-                cursor.execute("""
-                    INSERT INTO public.aluno_planos
-                        (aluno_id, plano_id, inicio_em, fim_em,
-                         dia_vencimento, duracao_meses, valor_ciclo)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
-                    RETURNING id
-                """, (
-                    aluno_id, plano_id, inicio_em, fim_em,
-                    dia_vencimento, duracao, valor_ciclo
-                ))
-                aluno_plano_id = cursor.fetchone()["id"]
-
-                centavos = int(valor_ciclo * 100)
-                valor_base, centavos_restantes = divmod(centavos, duracao)
-                mensalidades = []
-
-                for indice in range(duracao):
-                    competencia = primeiro_dia_outro_mes(inicio_em, indice)
-                    vencimento = date(
-                        competencia.year,
-                        competencia.month,
-                        dia_vencimento,
-                    )
-
-                    # O último mês recebe os centavos que sobrarem.
-                    valor_mensal = Decimal(
-                        valor_base + (
-                            centavos_restantes
-                            if indice == duracao - 1 else 0
-                        )
-                    ) / Decimal("100")
-
-                    cursor.execute("""
-                        INSERT INTO public.mensalidades
-                            (aluno_plano_id, aluno_id, competencia,
-                             vencimento, valor)
-                        VALUES (%s, %s, %s, %s, %s)
-                        RETURNING id
-                    """, (
-                        aluno_plano_id, aluno_id, competencia,
-                        vencimento, valor_mensal
-                    ))
-
-                    mensalidades.append({
-                        "id": cursor.fetchone()["id"],
-                        "competencia": competencia.isoformat(),
-                        "vencimento": vencimento.isoformat(),
-                        "valor": str(valor_mensal),
-                    })
-
             connection.commit()
-
-            return {
-                "aluno_plano_id": aluno_plano_id,
-                "aluno_id": aluno_id,
-                "plano_id": plano_id,
-                "inicio_em": inicio_em.isoformat(),
-                "fim_em": fim_em.isoformat(),
-                "valor_ciclo": str(valor_ciclo),
-                "mensalidades": mensalidades,
-            }
+            return contrato
 
         except Exception:
             connection.rollback()
             raise
         finally:
             connection.close()
+
+    @staticmethod
+    def contratar_aluno_no_cursor(cursor, aluno_id, plano_id, inicio_em, dia_vencimento):
+        """Cria o vínculo e as mensalidades na transação de quem chama (commit/rollback são dele)."""
+        cursor.execute(
+            "SELECT id FROM public.alunos WHERE id = %s FOR UPDATE",
+            (aluno_id,),
+        )
+        if not cursor.fetchone():
+            raise RecursoNaoEncontrado("Aluno não encontrado")
+
+        cursor.execute("""
+            SELECT id, duracao_meses, valor_ciclo
+            FROM public.planos
+            WHERE id = %s AND ativo = true
+            FOR SHARE
+        """, (plano_id,))
+        plano = cursor.fetchone()
+
+        if not plano:
+            raise RecursoNaoEncontrado("Plano ativo não encontrado")
+
+        duracao = plano["duracao_meses"]
+        valor_ciclo = plano["valor_ciclo"]
+        fim_em = primeiro_dia_outro_mes(
+            inicio_em, duracao
+        ) - timedelta(days=1)
+
+        cursor.execute("""
+            SELECT id
+            FROM public.aluno_planos
+            WHERE aluno_id = %s
+              AND situacao = 'ativo'
+              AND inicio_em <= %s
+              AND (fim_em IS NULL OR fim_em >= %s)
+            LIMIT 1
+        """, (aluno_id, fim_em, inicio_em))
+
+        if cursor.fetchone():
+            raise ContratoSobreposto(
+                "Aluno já possui um plano ativo nesse período"
+            )
+
+        cursor.execute("""
+            INSERT INTO public.aluno_planos
+                (aluno_id, plano_id, inicio_em, fim_em,
+                 dia_vencimento, duracao_meses, valor_ciclo)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
+        """, (
+            aluno_id, plano_id, inicio_em, fim_em,
+            dia_vencimento, duracao, valor_ciclo
+        ))
+        aluno_plano_id = cursor.fetchone()["id"]
+
+        centavos = int(valor_ciclo * 100)
+        valor_base, centavos_restantes = divmod(centavos, duracao)
+        mensalidades = []
+
+        for indice in range(duracao):
+            competencia = primeiro_dia_outro_mes(inicio_em, indice)
+            vencimento = date(
+                competencia.year,
+                competencia.month,
+                dia_vencimento,
+            )
+
+            # O último mês recebe os centavos que sobrarem.
+            valor_mensal = Decimal(
+                valor_base + (
+                    centavos_restantes
+                    if indice == duracao - 1 else 0
+                )
+            ) / Decimal("100")
+
+            cursor.execute("""
+                INSERT INTO public.mensalidades
+                    (aluno_plano_id, aluno_id, competencia,
+                     vencimento, valor)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id
+            """, (
+                aluno_plano_id, aluno_id, competencia,
+                vencimento, valor_mensal
+            ))
+
+            mensalidades.append({
+                "id": cursor.fetchone()["id"],
+                "competencia": competencia.isoformat(),
+                "vencimento": vencimento.isoformat(),
+                "valor": str(valor_mensal),
+            })
+
+        return {
+            "aluno_plano_id": aluno_plano_id,
+            "aluno_id": aluno_id,
+            "plano_id": plano_id,
+            "inicio_em": inicio_em.isoformat(),
+            "fim_em": fim_em.isoformat(),
+            "valor_ciclo": str(valor_ciclo),
+            "mensalidades": mensalidades,
+        }
             
     @staticmethod
     def listar_mensalidades(inicio, fim, aluno_id=None, status=None):

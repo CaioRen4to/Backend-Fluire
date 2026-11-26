@@ -2,6 +2,7 @@ from config.database import get_connection
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from models.auditoria_model import AuditoriaModel
+from models.financeiro_model import FinanceiroModel
 
 
 class AlunosModel:
@@ -34,6 +35,24 @@ class AlunosModel:
             (nome, telefone, email, usuario_logado_id)
         )
         return cursor.fetchone()["id"]
+
+    @staticmethod
+    def criar_aluno_com_plano(nome, telefone, email, usuario_logado_id, plano_id, inicio_em, dia_vencimento):
+        """Aluno, vínculo do plano e mensalidades numa única transação: tudo ou nada."""
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                aluno_id = AlunosModel.criar_aluno_no_cursor(cursor, nome, telefone, email, usuario_logado_id)
+                contrato = FinanceiroModel.contratar_aluno_no_cursor(
+                    cursor, aluno_id, plano_id, inicio_em, dia_vencimento
+                )
+            connection.commit()
+            return aluno_id, contrato
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     @staticmethod
     def criar_aluno(nome, telefone=None, email=None, usuario_logado_id=None):

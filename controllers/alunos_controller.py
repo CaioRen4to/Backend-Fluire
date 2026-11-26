@@ -1,6 +1,9 @@
 from flask import request, jsonify, current_app
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from models.alunos_model import *
+from models.financeiro_model import ContratoSobreposto, RecursoNaoEncontrado
+from services.financeiro_service import FinanceiroService
+from extensions.perfis import PERFIS_GESTAO, perfil_usuario_logado
 from utils.validacao import ErroValidacao, validar_email, validar_nome, validar_telefone
 
 
@@ -13,19 +16,49 @@ def _validar_dados_aluno(dados):
 
 @jwt_required()
 def criar_aluno_controller():
-    dados = request.json or {}
+    dados = request.get_json(silent=True)
+    dados = dados if isinstance(dados, dict) else {}
     usuario_logado_id = get_jwt_identity()
 
     try:
         nome, telefone, email = _validar_dados_aluno(dados)
     except ErroValidacao as e:
         return jsonify(e.corpo()), 400
+
+    # Sprint 3: bloco opcional "plano" cria aluno + vínculo + mensalidades numa só transação.
+    if dados.get("plano") is not None:
+        return _criar_aluno_com_plano(nome, telefone, email, usuario_logado_id, dados["plano"])
+
     try:
         aluno_id = AlunosModel.criar_aluno(nome, telefone, email, usuario_logado_id)
         return jsonify({"mensagem": "Aluno criado com sucesso", "id": aluno_id}), 201
     except Exception:
         current_app.logger.exception("Erro ao criar aluno")
         return jsonify({"erro": "Não foi possível criar o aluno."}), 500
+
+
+def _criar_aluno_com_plano(nome, telefone, email, usuario_logado_id, plano):
+    if perfil_usuario_logado() not in PERFIS_GESTAO:
+        return jsonify({"erro": "Somente administradores vinculam plano ao aluno"}), 403
+
+    try:
+        plano_id, inicio_em, dia_vencimento = FinanceiroService.validar_contrato(plano)
+    except ValueError as e:
+        return jsonify({"erro": str(e), "campo": "plano"}), 400
+
+    try:
+        aluno_id, contrato = AlunosModel.criar_aluno_com_plano(
+            nome, telefone, email, usuario_logado_id, plano_id, inicio_em, dia_vencimento
+        )
+    except RecursoNaoEncontrado as e:
+        return jsonify({"erro": str(e)}), 404
+    except ContratoSobreposto as e:
+        return jsonify({"erro": str(e)}), 409
+    except Exception:
+        current_app.logger.exception("Erro ao criar aluno com plano")
+        return jsonify({"erro": "Não foi possível criar o aluno com o plano. Nada foi gravado."}), 500
+
+    return jsonify({"mensagem": "Aluno criado com plano", "id": aluno_id, "plano": contrato}), 201
 
 
 def buscar_todos_alunos_controller():
