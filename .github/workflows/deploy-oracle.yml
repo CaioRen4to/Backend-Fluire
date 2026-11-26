@@ -36,11 +36,13 @@ jobs:
 
       - name: Smoke test de importação da aplicação
         env:
+          JSECRET_KEY: ci-test-secret-only
           JWT_SECRET_KEY: ci-test-secret-only
         run: python -c "import app; print('Import OK:', app.app.name)"
 
       - name: Executar suíte pytest
         env:
+          JSECRET_KEY: ci-test-secret-only
           JWT_SECRET_KEY: ci-test-secret-only
         run: python -m pytest tests -q
 
