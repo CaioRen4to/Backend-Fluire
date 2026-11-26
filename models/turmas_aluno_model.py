@@ -1,3 +1,4 @@
+import logging
 from datetime import date, datetime, timedelta
 from config.database import get_connection
 from models.turmas_model import (
@@ -18,6 +19,8 @@ from services.token_reagendamento_service import (
 TIPOS_RECORRENCIA_ALUNO = ("diaria", "semanal", "mensal", "pontual", "reposicao", "avulsa")
 TIPOS_RECORRENCIA_FIXA_ALUNO = ("diaria", "semanal", "mensal")
 DIAS_JANELA_REAGENDAMENTO = 7
+
+logger = logging.getLogger(__name__)
 
 
 class CapacidadeTurmaExcedidaError(Exception):
@@ -1329,8 +1332,11 @@ class TurmasAlunoModel:
                     if val_ts is not None:
                         try:
                             timestamps_criacao.append(normalizar_datetime_sao_paulo(val_ts))
-                        except Exception:
-                            pass
+                        except (TypeError, ValueError) as erro:
+                            logger.warning(
+                                "Data inválida ignorada: campo=%s turma_aluno_id=%s erro=%s",
+                                campo_ts, reg.get("turma_aluno_id"), type(erro).__name__,
+                            )
 
                 momento_registro = max(timestamps_criacao) if timestamps_criacao else dt_envio_24h
                 instante_disparo = max(dt_envio_24h, momento_registro)

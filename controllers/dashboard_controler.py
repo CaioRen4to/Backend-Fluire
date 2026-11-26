@@ -1,6 +1,8 @@
+
 from flask import jsonify
 from flask_jwt_extended import get_jwt_identity
 from extensions.perfis import PERFIL_ADMIN, PERFIL_DEV, PERFIL_PROFESSOR, perfil_usuario_logado
+from flask import jsonify, current_app
 from services.dashboard_service import DashboardService
 
 PERFIS_VALIDOS_DASHBOARD = (PERFIL_ADMIN, PERFIL_PROFESSOR, PERFIL_DEV)
@@ -18,7 +20,6 @@ def get_dashboard_controller():
 
         dashboard_data = DashboardService.get_dashboard(perfil=perfil)
         return jsonify(dashboard_data), 200
-    except Exception as e:
-        return jsonify({
-            "erro": str(e)
-        }), 400 
+    except Exception:
+        current_app.logger.exception("Erro ao carregar dashboard")
+        return jsonify({"erro": "Não foi possível carregar o dashboard."}), 500

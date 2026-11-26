@@ -1,13 +1,4 @@
-{$N8N_DOMAIN} {
-    encode zstd gzip
-    reverse_proxy n8n:5678
-}
-
-{$EVOLUTION_DOMAIN} {
-    encode zstd gzip
-    reverse_proxy evolution:8080
-}
-
+# Somente o backend e publico; n8n e Evolution ficam restritos a 127.0.0.1 na VM.
 {$BACKEND_DOMAIN} {
     encode zstd gzip
     reverse_proxy backend:5000

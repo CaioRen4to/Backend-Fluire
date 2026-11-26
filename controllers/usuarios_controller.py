@@ -4,6 +4,7 @@ from flask_jwt_extended import create_access_token, get_jwt_identity
 from models.usuario_model import UsuarioModel
 from extensions.perfis import PERFIL_DEV, PERFIL_PROFESSOR, PERFIS_ATRIBUIVEIS, PERFIS_GESTAO, perfil_usuario_logado
 import bcrypt
+from utils.validacao import ErroValidacao, validar_email
 from flask_mail import Message
 import re
 import secrets
@@ -90,6 +91,13 @@ def criar_usuario_controller():
     if erro_resp:
         return erro_resp
 
+    try:
+        email = validar_email(email)
+    except ErroValidacao as e:
+        return jsonify(e.corpo()), 400
+    if not email:
+        return jsonify({"erro": "Email obrigatório", "campo": "email"}), 400
+
     usuario_existente = UsuarioModel.buscar_usuario_email(email)
     if usuario_existente:
         return jsonify({
@@ -106,10 +114,9 @@ def criar_usuario_controller():
             "perfil": perfil
         }), 201
 
-    except Exception as e:
-        return jsonify({
-            "erro": f"Erro ao criar usuário: {str(e)}"
-        }), 500
+    except Exception:
+        current_app.logger.exception("Erro ao criar usuário")
+        return jsonify({"erro": "Não foi possível criar o usuário."}), 500
 
 
 def buscar_usuario_nome_controller(nome):
@@ -123,10 +130,9 @@ def buscar_usuario_nome_controller(nome):
 
         return jsonify(usuario), 200
 
-    except Exception as e:
-        return jsonify({
-            "erro": str(e)
-        }), 500
+    except Exception:
+        current_app.logger.exception("Não foi possível buscar o usuário")
+        return jsonify({"erro": "Não foi possível buscar o usuário."}), 500
 
 
 def buscar_todos_usuarios_controller():
@@ -211,6 +217,11 @@ def atualizar_usuario_controller(id):
         }), 400
 
     try:
+        email = validar_email(email)
+    except ErroValidacao as e:
+        return jsonify(e.corpo()), 400
+
+    try:
         sucesso = UsuarioModel.atualizar_usuario(id, nome, email, None)
         if sucesso:
             return jsonify({
@@ -231,9 +242,8 @@ def atualizar_usuario_controller(id):
             return jsonify({
                 "erro": "Email já cadastrado"
             }), 409
-        return jsonify({
-            "erro": erro_str
-        }), 400
+        current_app.logger.exception("Erro ao atualizar usuário")
+        return jsonify({"erro": "Não foi possível atualizar o usuário."}), 500
 
 
 def deletar_usuario_controller(id):
@@ -254,10 +264,9 @@ def deletar_usuario_controller(id):
             return jsonify({
                 "erro": "Usuário não encontrado"
             }), 404
-    except Exception as e:
-        return jsonify({
-            "erro": str(e)
-        }), 400
+    except Exception:
+        current_app.logger.exception("Não foi possível desativar o usuário")
+        return jsonify({"erro": "Não foi possível desativar o usuário."}), 500
 
 
 def login_usuario_controller():
@@ -302,10 +311,9 @@ def login_usuario_controller():
             }
         }), 200
 
-    except Exception as e:
-        return jsonify({
-            "erro": str(e)
-        }), 500
+    except Exception:
+        current_app.logger.exception("Não foi possível realizar o login")
+        return jsonify({"erro": "Não foi possível realizar o login."}), 500
 
 
 def recuperar_senha_controller():
