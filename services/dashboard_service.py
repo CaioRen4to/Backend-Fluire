@@ -7,21 +7,30 @@ from services.token_reagendamento_service import obter_fuso_sao_paulo
 class DashboardService:
 
     @staticmethod
-    def get_dashboard():
+    def get_dashboard(usuario_id=None, perfil=None):
         try:
+            perfil_norm = str(perfil or "").strip().lower()
+            if perfil_norm not in ("admin", "professor", "dev"):
+                raise PermissionError("Perfil de acesso inválido")
+
+            # Professor, Admin e Dev visualizam aulas, turmas e frequência gerais do estúdio
+            # (sem filtro por professor e sem dados financeiros no payload operacional).
             proximas_aulas = DashboardService.get_proximas_aulas()
             total_turmas = DashboardService.get_total_aulas()
+            total_alunos = DashboardService.get_total_alunos()
             return {
                 "success": True,
+                "perfil": perfil_norm,
                 "data": {
-                    "alunos_presentes": DashboardService.get_total_alunos(),
+                    "perfil": perfil_norm,
+                    "alunos_presentes": total_alunos,
                     "aulas_hoje": len(proximas_aulas),
                     "turmas_hoje": len(proximas_aulas),
                     "em_andamento": min(len(proximas_aulas), 1),
                     "frequencias_media": DashboardService.get_media_frequencias(),
                     "semana_frequencias": DashboardService.get_semana_frequencias(),
                     "today_classes": proximas_aulas,
-                    "total_alunos": DashboardService.get_total_alunos(),
+                    "total_alunos": total_alunos,
                     "total_aulas": total_turmas,
                     "total_turmas": total_turmas,
                     "total_alunos_com_falta": DashboardService.get_total_alunos_com_falta(),
@@ -31,13 +40,16 @@ class DashboardService:
             raise Exception(f"Erro ao obter dados do dashboard: {str(e)}")
 
     @staticmethod
-    def get_proximas_aulas():
+    def get_proximas_aulas(usuario_id=None):
         hoje = datetime.now(obter_fuso_sao_paulo()).date()
         agenda_turmas = TurmasAlunoModel.resolver_agenda_por_data(hoje) or []
+        if usuario_id is not None:
+            agenda_turmas = [t for t in agenda_turmas if str(t.get("usuario_id")) == str(usuario_id)]
         return [
             {
                 "id": t.get("id"),
                 "turma_id": t.get("id"),
+                "usuario_id": t.get("usuario_id"),
                 "title": t.get("nome", "Turma"),
                 "teacher": f"Professor #{t.get('usuario_id', '')}",
                 "time": f"{t.get('horario_inicio', '')} - {t.get('horario_fim', '')}",
@@ -108,13 +120,42 @@ class DashboardService:
             connection.close()
 
     @staticmethod
-    def get_total_aulas():
+    def get_total_aulas(usuario_id=None):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT COUNT(*) as total FROM public.turmas WHERE ativo = TRUE")
+                if usuario_id is not None:
+                    cursor.execute(
+                        "SELECT COUNT(*) as total FROM public.turmas WHERE ativo = TRUE AND usuario_id = %s",
+                        (usuario_id,),
+                    )
+                else:
+                    cursor.execute("SELECT COUNT(*) as total FROM public.turmas WHERE ativo = TRUE")
                 row = cursor.fetchone()
                 return row.get('total', 0) if row else 0
+        finally:
+            connection.close()
+
+    @staticmethod
+    def get_total_alunos_professor(usuario_id):
+        if usuario_id is None:
+            return 0
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT COUNT(DISTINCT ta.aluno_id) AS total
+                      FROM public.turmas_aluno ta
+                      JOIN public.turmas t ON t.id = ta.turma_id
+                     WHERE t.ativo = TRUE
+                       AND ta.ativo = TRUE
+                       AND t.usuario_id = %s
+                    """,
+                    (usuario_id,),
+                )
+                row = cursor.fetchone()
+                return row.get("total", 0) if row else 0
         finally:
             connection.close()
 

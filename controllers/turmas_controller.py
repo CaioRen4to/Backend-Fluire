@@ -13,6 +13,9 @@ from models.turmas_model import (
     normalizar_dias_semana,
 )
 from models.turmas_aluno_model import TurmasAlunoModel
+from models.usuario_model import UsuarioModel
+
+MENSAGEM_PROFESSOR_INVALIDO = "Selecione um professor ativo válido"
 
 
 def _obter_usuario_logado_id():
@@ -145,6 +148,10 @@ def criar_turma_controller():
     except ValueError as e:
         return jsonify({"erro": str(e)}), 400
 
+    # Contas dev (ou inativas) não podem ser professoras de turma.
+    if not UsuarioModel.usuario_pode_ser_professor(validados["usuario_id"]):
+        return jsonify({"erro": MENSAGEM_PROFESSOR_INVALIDO}), 400
+
     usuario_logado_id = _obter_usuario_logado_id()
     try:
         turma = TurmasModel.criar_turma(
@@ -191,6 +198,13 @@ def atualizar_turma_controller(id):
         validados = _validar_payload_turma(dados, base_existente=turma_existente)
     except ValueError as e:
         return jsonify({"erro": str(e)}), 400
+
+    # Só valida quando o professor muda, para não travar turmas já existentes.
+    if (
+        str(validados["usuario_id"]) != str(turma_existente.get("usuario_id"))
+        and not UsuarioModel.usuario_pode_ser_professor(validados["usuario_id"])
+    ):
+        return jsonify({"erro": MENSAGEM_PROFESSOR_INVALIDO}), 400
 
     usuario_logado_id = _obter_usuario_logado_id()
     try:

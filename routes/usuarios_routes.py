@@ -1,4 +1,5 @@
 from extensions.limiter_config import limiter
+from extensions.perfis import perfil_requerido, PERFIS_GESTAO
 from flask import Blueprint
 from controllers.usuarios_controller import *
 from flask_jwt_extended import jwt_required
@@ -9,8 +10,26 @@ usuarios_bp = Blueprint ("usuarios_bd", __name__)
 @usuarios_bp.route("/usuarios", methods=["POST"], strict_slashes=False)
 @usuarios_bp.route("/usuarios/", methods=["POST"], strict_slashes=False)
 @jwt_required()
+@perfil_requerido(*PERFIS_GESTAO)
 def criar_usuario():
     return criar_usuario_controller()
+
+@usuarios_bp.route("/usuarios/professores", methods=["POST"], strict_slashes=False)
+@jwt_required()
+@perfil_requerido(*PERFIS_GESTAO)
+def criar_professor():
+    return criar_professor_controller()
+
+@usuarios_bp.route("/usuarios/me", methods=["GET"])
+@jwt_required()
+def usuario_logado():
+    return usuario_logado_controller()
+
+@usuarios_bp.route("/usuarios/<int:id>/perfil", methods=["PATCH"])
+@jwt_required()
+@perfil_requerido(*PERFIS_GESTAO)
+def alterar_perfil_usuario(id):
+    return alterar_perfil_usuario_controller(id)
 
 # Validado 
 @usuarios_bp.route("/usuarios/<string:nome>", methods=["GET"])

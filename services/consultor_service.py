@@ -19,6 +19,7 @@ from models.turmas_model import (
     NOMES_DIAS_SEMANA,
 )
 from models.financeiro_model import FinanceiroModel, primeiro_dia_outro_mes
+from models.usuario_model import UsuarioModel
 from services.consultor_errors import ConsultorError
 from services.consultor_provider import config, gerar_resposta, transcrever_whisper
 
@@ -55,6 +56,41 @@ def autorizar(usuario_id):
     if not ConsultorModel.usuario_ativo(int(uid)):
         raise ConsultorError('Seu usuário não tem acesso à FluirIA.', 403)
     return int(uid)
+
+
+# --- Restrições por perfil (professor sem financeiro; dev não vira professor de turma) ---
+ACOES_FINANCEIRAS = {'consultar_financeiro', 'vincular_plano', 'registrar_pagamento'}
+SECOES_FINANCEIRAS = ('planos_vincular', 'pagamentos_registrar')
+RELATORIOS_PERMITIDOS_PROFESSOR = ('turmas', 'frequencia')
+SECOES_CRIAR_TURMA = ('turmas_criar', 'turmas')
+MENSAGEM_SEM_FINANCEIRO = 'Seu perfil de professor não tem acesso às informações financeiras do estúdio.'
+MENSAGEM_DEV_TURMA = 'Contas técnicas não podem ser definidas como professoras de turma.'
+
+
+def _perfil_do_usuario(usuario_id):
+    return (UsuarioModel.buscar_usuario_id(usuario_id) or {}).get('perfil')
+
+
+def _tem_secao(dados, secoes):
+    return isinstance(dados, dict) and any(
+        isinstance(dados.get(chave), list) and len(dados.get(chave)) > 0 for chave in secoes
+    )
+
+
+def _bloqueio_por_perfil(usuario_id, acao, dados_acao):
+    perfil = _perfil_do_usuario(usuario_id)
+    dados_acao = dados_acao if isinstance(dados_acao, dict) else {}
+    if perfil == 'professor':
+        tipo_rel = str(dados_acao.get('tipo_relatorio') or 'geral').strip().lower()
+        if (
+            acao in ACOES_FINANCEIRAS
+            or _tem_secao(dados_acao, SECOES_FINANCEIRAS)
+            or (acao == 'gerar_relatorio' and tipo_rel not in RELATORIOS_PERMITIDOS_PROFESSOR)
+        ):
+            return MENSAGEM_SEM_FINANCEIRO
+    if perfil == 'dev' and (acao == 'criar_turma' or _tem_secao(dados_acao, SECOES_CRIAR_TURMA)):
+        return MENSAGEM_DEV_TURMA
+    return None
 
 
 def limpar_termos_tecnicos(texto_explicacao, fallback):
@@ -605,6 +641,10 @@ def preparar_mensagem(dados, usuario_id):
         )
     )
 
+    bloqueio = _bloqueio_por_perfil(usuario_id, acao, dados_acao)
+    if bloqueio:
+        return {'mensagem': bloqueio, 'proposta': None, 'uso': response.get('uso', {})}
+
     if acao in ('executar_lote', 'matricular_alunos') or tem_lote_em_dados:
         proposta, _ = _preparar_proposta_lote(
             dados_acao,
@@ -1016,6 +1056,12 @@ def confirmar_proposta(dados, usuario_id):
         proposta_id = str(uuid.UUID(dados['proposta_id']))
     except (ValueError, TypeError, AttributeError):
         raise ConsultorError('Identificador da proposta inválido.') from None
+
+    perfil = _perfil_do_usuario(usuario_id)
+    if perfil == 'professor' and _tem_secao(dados.get('dados'), SECOES_FINANCEIRAS):
+        raise ConsultorError(MENSAGEM_SEM_FINANCEIRO, 403)
+    if perfil == 'dev' and _tem_secao(dados.get('dados'), SECOES_CRIAR_TURMA):
+        raise ConsultorError(MENSAGEM_DEV_TURMA, 403)
 
     if 'alunos' in dados and isinstance(dados['alunos'], list) and 'dados' not in dados:
         dados_confirmacao = validar_alunos(dados['alunos'], completos=True)

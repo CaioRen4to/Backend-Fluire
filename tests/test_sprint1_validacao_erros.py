@@ -173,6 +173,9 @@ def test_500_sem_detalhe_interno_e_com_log(app, monkeypatch, caplog, modulo, rot
             falso = MagicMock()
             falso.buscar_usuario_email.return_value = None
             monkeypatch.setattr(modulo, classe, falso)
+    if hasattr(modulo, "perfil_usuario_logado"):
+        # Sprint 2: rotas que checam perfil precisam de um perfil válido para chegar à falha simulada.
+        monkeypatch.setattr(modulo, "perfil_usuario_logado", lambda: "admin")
     for alvo in alvos:
         monkeypatch.setattr(f"{modulo.__name__}.{alvo}", _falhar)
 

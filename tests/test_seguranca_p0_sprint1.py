@@ -70,8 +70,15 @@ class RotasDeUsuarioTest(unittest.TestCase):
         limiter.enabled = False
         with app.app_context():
             self.token = create_access_token(identity="1")
+        # Sprint 2: POST /usuarios exige perfil admin ou dev, lido do banco (aqui simulado).
+        self._perfil = patch(
+            "extensions.perfis.UsuarioModel.buscar_usuario_id",
+            return_value={"id": 1, "ativo": True, "perfil": "admin"},
+        )
+        self._perfil.start()
 
     def tearDown(self):
+        self._perfil.stop()
         limiter.enabled = True
 
     # Recuperar senha: mesma resposta exista ou não o e-mail (sem oráculo).
