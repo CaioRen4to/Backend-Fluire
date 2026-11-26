@@ -1439,11 +1439,33 @@ class ConsultorModel:
                 if proposta["expira_em"] <= datetime.now(timezone.utc):
                     raise ConsultorError("A proposta expirou. Envie a solicitação novamente.", 410)
 
-                cursor.execute("SELECT id FROM public.usuarios WHERE id = %s AND ativo = true FOR SHARE", (usuario_id,))
-                if cursor.fetchone() is None:
+                cursor.execute("SELECT id, perfil FROM public.usuarios WHERE id = %s AND ativo = true FOR SHARE", (usuario_id,))
+                usuario_row = cursor.fetchone()
+                if usuario_row is None:
                     raise ConsultorError("Seu usuário não tem acesso à FluirIA.", 403)
 
                 tipo_acao = proposta.get("tipo_acao") or "cadastrar_alunos"
+                perfil_atual = usuario_row.get("perfil")
+                dados_prop = proposta.get("dados_proposta") or {}
+                if perfil_atual == "professor":
+                    tipo_rel = str(dados_prop.get("tipo_relatorio") or "geral").strip().lower()
+                    if (
+                        tipo_acao in ("consultar_financeiro", "vincular_plano", "registrar_pagamento")
+                        or (tipo_acao == "gerar_relatorio" and tipo_rel not in ("turmas", "frequencia"))
+                        or (
+                            tipo_acao in ("executar_lote", "matricular_alunos")
+                            and any(dados_prop.get(k) for k in ("planos_vincular", "pagamentos_registrar"))
+                        )
+                    ):
+                        raise ConsultorError("Seu perfil de professor não tem acesso às informações financeiras do estúdio.", 403)
+                if perfil_atual == "dev" and (
+                    tipo_acao == "criar_turma"
+                    or (
+                        tipo_acao in ("executar_lote", "matricular_alunos")
+                        and any(dados_prop.get(k) for k in ("turmas_criar", "turmas"))
+                    )
+                ):
+                    raise ConsultorError("Contas técnicas não podem ser definidas como professoras de turma.", 403)
                 resultado = {}
 
                 if tipo_acao == "cadastrar_alunos":

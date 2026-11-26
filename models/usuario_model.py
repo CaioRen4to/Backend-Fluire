@@ -6,13 +6,15 @@ import bcrypt
 class UsuarioModel:
 
     @staticmethod
-    def criar_usuario(nome, email, senha_hash):
+    def criar_usuario(nome, email, senha_hash, perfil="professor"):
+        if perfil not in ("admin", "professor"):
+            raise ValueError("Perfil inválido")
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "INSERT INTO usuarios (nome, email, senha, ativo) VALUES (%s, %s, %s, true) RETURNING id",
-                    (nome, email, senha_hash)
+                    "INSERT INTO usuarios (nome, email, senha, ativo, perfil) VALUES (%s, %s, %s, true, %s) RETURNING id",
+                    (nome, email, senha_hash, perfil)
                 )
                 usuario_id = cursor.fetchone()["id"]
                 connection.commit()
@@ -26,7 +28,7 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email, ativo FROM usuarios WHERE nome = %s",
+                    "SELECT id, nome, email, ativo, perfil FROM usuarios WHERE nome = %s AND perfil <> 'dev'",
                     (nome,)
                 )
                 return cursor.fetchone()
@@ -34,20 +36,68 @@ class UsuarioModel:
             connection.close()
 
     @staticmethod
-    def buscar_todos_usuarios(incluir_inativos=False):
+    def buscar_todos_usuarios(incluir_inativos=False, incluir_dev=False):
+        # Contas 'dev' não são elegíveis como professoras e só aparecem quando solicitado em área administrativa.
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                if incluir_inativos:
-                    cursor.execute("SELECT id, nome, email, ativo FROM usuarios ORDER BY nome")
-                else:
-                    cursor.execute("SELECT id, nome, email, ativo FROM usuarios WHERE ativo = true ORDER BY nome")
+                filtros = []
+                if not incluir_inativos:
+                    filtros.append("ativo = true")
+                if not incluir_dev:
+                    filtros.append("perfil <> 'dev'")
+                where_sql = f"WHERE {' AND '.join(filtros)}" if filtros else ""
+                cursor.execute(f"SELECT id, nome, email, ativo, perfil FROM usuarios {where_sql} ORDER BY nome")
                 return cursor.fetchall()
         finally:
             connection.close()
 
     @staticmethod
+    def buscar_usuario_id(id):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id, nome, email, ativo, perfil FROM usuarios WHERE id = %s",
+                    (id,)
+                )
+                return cursor.fetchone()
+        finally:
+            connection.close()
+
+    @staticmethod
+    def usuario_pode_ser_professor(id):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT 1 FROM usuarios WHERE id = %s AND ativo = true AND perfil IN ('admin', 'professor')",
+                    (id,)
+                )
+                return cursor.fetchone() is not None
+        finally:
+            connection.close()
+
+    @staticmethod
+    def alterar_perfil(id, perfil):
+        # Nunca promove para 'dev' nem altera uma conta 'dev'.
+        if perfil not in ("admin", "professor"):
+            raise ValueError("Perfil inválido")
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE usuarios SET perfil = %s WHERE id = %s AND perfil <> 'dev'",
+                    (perfil, id)
+                )
+                connection.commit()
+                return cursor.rowcount > 0
+        finally:
+            connection.close()
+
+    @staticmethod
     def atualizar_usuario(id, nome, email, senha_hash=None):
+        # Nunca altera o perfil em uma atualização comum de dados cadastrais.
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
@@ -71,7 +121,7 @@ class UsuarioModel:
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
-                cursor.execute("UPDATE usuarios SET ativo = false WHERE id = %s", (id,))
+                cursor.execute("UPDATE usuarios SET ativo = false WHERE id = %s AND perfil <> 'dev'", (id,))
                 connection.commit()
                 return cursor.rowcount > 0
         finally:
@@ -83,7 +133,7 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email, ativo FROM usuarios WHERE email = %s",
+                    "SELECT id, nome, email, ativo, perfil FROM usuarios WHERE email = %s",
                     (email,)
                 )
                 usuario = cursor.fetchone()
@@ -93,7 +143,8 @@ class UsuarioModel:
                     "id": usuario["id"],
                     "nome": usuario["nome"],
                     "email": usuario["email"],
-                    "ativo": usuario.get("ativo", True)
+                    "ativo": usuario.get("ativo", True),
+                    "perfil": usuario.get("perfil")
                 }
         finally:
             connection.close()
@@ -104,7 +155,7 @@ class UsuarioModel:
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, nome, email, senha, ativo FROM usuarios WHERE email = %s",
+                    "SELECT id, nome, email, senha, ativo, perfil FROM usuarios WHERE email = %s",
                     (email,)
                 )
                 usuario = cursor.fetchone()
@@ -124,7 +175,8 @@ class UsuarioModel:
                 return {
                     "id": usuario["id"],
                     "nome": usuario["nome"],
-                    "email": usuario["email"]
+                    "email": usuario["email"],
+                    "perfil": usuario["perfil"]
                 }
         finally:
             connection.close()

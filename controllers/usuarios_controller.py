@@ -2,9 +2,13 @@
 from flask import request, jsonify, current_app
 from flask_jwt_extended import create_access_token, get_jwt_identity
 from models.usuario_model import UsuarioModel
+from extensions.perfis import PERFIL_DEV, PERFIL_PROFESSOR, PERFIS_ATRIBUIVEIS, PERFIS_GESTAO, perfil_usuario_logado
 import bcrypt
 from flask_mail import Message
+import re
 import secrets
+
+EMAIL_REGEX = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
 def usuario_logado_pode_alterar(usuario_id):
@@ -12,26 +16,79 @@ def usuario_logado_pode_alterar(usuario_id):
     return str(identidade).isdigit() and int(identidade) == usuario_id
 
 
-def criar_usuario_controller():
-    dados = request.json
-    nome = dados.get("nome")
-    email = dados.get("email")
-    senha = dados.get("senha")
+def _normalizar_perfil(valor):
+    return valor.strip().lower() if isinstance(valor, str) else valor
+
+
+def _validar_campos_novo_usuario(dados):
+    nome = (dados.get("nome") or "").strip() if isinstance(dados.get("nome"), str) else ""
+    email = (dados.get("email") or "").strip() if isinstance(dados.get("email"), str) else ""
+    senha = dados.get("senha") if isinstance(dados.get("senha"), str) else ""
 
     if not nome:
-        return jsonify({
-            "erro": "Nome obrigatório"
-        }), 400
-
+        return None, None, None, (jsonify({"erro": "Nome obrigatório"}), 400)
     if not email:
+        return None, None, None, (jsonify({"erro": "Email obrigatório"}), 400)
+    if not EMAIL_REGEX.match(email):
+        return None, None, None, (jsonify({"erro": "Informe um endereço de e-mail válido"}), 400)
+    if not senha:
+        return None, None, None, (jsonify({"erro": "Senha obrigatória"}), 400)
+
+    return nome, email, senha, None
+
+
+def criar_professor_controller():
+    # Cadastro dedicado de professor: cria exclusivamente perfil = 'professor'.
+    dados = request.get_json(silent=True) or {}
+    if "perfil" in dados and _normalizar_perfil(dados.get("perfil")) not in (None, "", PERFIL_PROFESSOR):
         return jsonify({
-            "erro": "Email obrigatório"
+            "erro": "O formulário de cadastro de professor cria apenas contas com perfil professor"
         }), 400
 
-    if not senha:
+    nome, email, senha, erro_resp = _validar_campos_novo_usuario(dados)
+    if erro_resp:
+        return erro_resp
+
+    usuario_existente = UsuarioModel.buscar_usuario_email(email)
+    if usuario_existente:
+        return jsonify({"erro": "Email já cadastrado"}), 400
+
+    senha_hash = bcrypt.hashpw(senha.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    try:
+        usuario_id = UsuarioModel.criar_usuario(nome, email, senha_hash, PERFIL_PROFESSOR)
         return jsonify({
-            "erro": "Senha obrigatória"
+            "mensagem": "Professor cadastrado com sucesso",
+            "id": usuario_id,
+            "perfil": PERFIL_PROFESSOR,
+            "usuario": {
+                "id": usuario_id,
+                "nome": nome,
+                "email": email,
+                "perfil": PERFIL_PROFESSOR,
+            },
+        }), 201
+    except Exception as e:
+        return jsonify({"erro": f"Erro ao cadastrar professor: {str(e)}"}), 500
+
+
+def criar_usuario_controller():
+    # Rota protegida por @perfil_requerido(admin, dev).
+    dados = request.get_json(silent=True) or {}
+    perfil = _normalizar_perfil(dados.get("perfil")) or PERFIL_PROFESSOR
+
+    if perfil == PERFIL_DEV:
+        return jsonify({
+            "erro": "Contas dev não podem ser criadas pela interface do Fluire"
+        }), 403
+
+    if perfil not in PERFIS_ATRIBUIVEIS:
+        return jsonify({
+            "erro": "Perfil inválido. Use admin ou professor"
         }), 400
+
+    nome, email, senha, erro_resp = _validar_campos_novo_usuario(dados)
+    if erro_resp:
+        return erro_resp
 
     usuario_existente = UsuarioModel.buscar_usuario_email(email)
     if usuario_existente:
@@ -42,10 +99,11 @@ def criar_usuario_controller():
     senha_hash = bcrypt.hashpw(senha.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
 
     try:
-        usuario_id = UsuarioModel.criar_usuario(nome, email, senha_hash)
+        usuario_id = UsuarioModel.criar_usuario(nome, email, senha_hash, perfil)
         return jsonify({
             "mensagem": "Usuário criado com sucesso",
-            "id": usuario_id
+            "id": usuario_id,
+            "perfil": perfil
         }), 201
 
     except Exception as e:
@@ -73,8 +131,60 @@ def buscar_usuario_nome_controller(nome):
 
 def buscar_todos_usuarios_controller():
     incluir_inativos = request.args.get("incluir_inativos", "0") in ("1", "true", "True")
-    usuario = UsuarioModel.buscar_todos_usuarios(incluir_inativos=incluir_inativos)
+    incluir_dev_param = request.args.get("incluir_dev", "0") in ("1", "true", "True")
+    incluir_dev = incluir_dev_param and (perfil_usuario_logado() in PERFIS_GESTAO)
+    usuario = UsuarioModel.buscar_todos_usuarios(incluir_inativos=incluir_inativos, incluir_dev=incluir_dev)
     return jsonify(usuario), 200
+
+
+def usuario_logado_controller():
+    identidade = get_jwt_identity()
+    if not str(identidade).isdigit():
+        return jsonify({"erro": "Identidade inválida no token"}), 401
+
+    usuario = UsuarioModel.buscar_usuario_id(int(identidade))
+    if not usuario or usuario.get("ativo") is False:
+        return jsonify({"erro": "Usuário não encontrado ou desativado"}), 401
+
+    return jsonify({
+        "id": usuario["id"],
+        "nome": usuario["nome"],
+        "email": usuario["email"],
+        "perfil": usuario["perfil"]
+    }), 200
+
+
+def alterar_perfil_usuario_controller(id):
+    # Rota protegida por @perfil_requerido(admin, dev).
+    dados = request.get_json(silent=True) or {}
+    perfil = _normalizar_perfil(dados.get("perfil"))
+
+    if perfil == PERFIL_DEV:
+        return jsonify({"erro": "O perfil dev não pode ser atribuído pela interface do Fluire"}), 403
+
+    if perfil not in PERFIS_ATRIBUIVEIS:
+        return jsonify({"erro": "Perfil inválido. Use admin ou professor"}), 400
+
+    if usuario_logado_pode_alterar(id):
+        return jsonify({"erro": "Você não pode alterar o seu próprio perfil"}), 403
+
+    alvo = UsuarioModel.buscar_usuario_id(id)
+    if not alvo:
+        return jsonify({"erro": "Usuário não encontrado"}), 404
+
+    if alvo.get("perfil") == PERFIL_DEV:
+        return jsonify({"erro": "Contas dev não podem ter o perfil alterado"}), 403
+
+    try:
+        if not UsuarioModel.alterar_perfil(id, perfil):
+            return jsonify({"erro": "Usuário não encontrado"}), 404
+        return jsonify({
+            "mensagem": "Perfil atualizado com sucesso",
+            "usuario": {"id": id, "perfil": perfil}
+        }), 200
+    except Exception:
+        current_app.logger.exception("Erro ao alterar perfil do usuário")
+        return jsonify({"erro": "Não foi possível alterar o perfil"}), 500
 
 
 def atualizar_usuario_controller(id):
@@ -82,6 +192,10 @@ def atualizar_usuario_controller(id):
         return jsonify({"erro": "Você não pode alterar outro usuário"}), 403
 
     dados = request.get_json(silent=True) or {}
+
+    # Nenhum usuário pode alterar ou elevar o próprio perfil por uma requisição de atualização comum.
+    if "perfil" in dados or "tipo_usuario" in dados:
+        return jsonify({"erro": "Não é permitido alterar o próprio perfil em uma requisição de atualização"}), 403
 
     nome = (dados.get("nome") or "").strip() if isinstance(dados.get("nome"), str) else dados.get("nome")
     email = (dados.get("email") or "").strip() if isinstance(dados.get("email"), str) else dados.get("email")
@@ -123,6 +237,10 @@ def atualizar_usuario_controller(id):
 
 
 def deletar_usuario_controller(id):
+    alvo = UsuarioModel.buscar_usuario_id(id)
+    if alvo and alvo.get("perfil") == PERFIL_DEV:
+        return jsonify({"erro": "Contas dev não podem ser excluídas pela interface"}), 403
+
     if not usuario_logado_pode_alterar(id):
         return jsonify({"erro": "Você não pode excluir outro usuário"}), 403
 
@@ -179,7 +297,8 @@ def login_usuario_controller():
             "usuario": {
                 "id": usuario["id"],
                 "nome": usuario["nome"],
-                "email": usuario["email"]
+                "email": usuario["email"],
+                "perfil": usuario["perfil"]
             }
         }), 200
 
