@@ -62,13 +62,12 @@ class HierarquiaTest(unittest.TestCase):
             resposta = self.client.get("/financeiro/planos", headers=self._headers(ADMIN))
         self.assertEqual(resposta.status_code, 200)
 
-    # Professor mantém acesso a turmas, alunos, frequência e auditoria.
-    def test_professor_acessa_turmas_alunos_frequencia_e_auditoria(self):
+    # Professor mantém acesso a turmas, alunos e frequência (auditoria é só da gestão).
+    def test_professor_acessa_turmas_alunos_e_frequencia(self):
         alvos = [
             ("/turmas", "routes.turmas_routes.listar_turmas_controller"),
             ("/alunos", "routes.alunos_routes.buscar_todos_alunos_controller"),
             ("/frequencias", "routes.frequencias_routes.listar_frequencias_controller"),
-            ("/auditoria", "routes.auditoria_routes.buscar_auditoria_controller"),
         ]
         for url, alvo in alvos:
             with self.subTest(url=url), patch(alvo, return_value=({"ok": True}, 200)):

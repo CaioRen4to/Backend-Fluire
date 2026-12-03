@@ -6,7 +6,8 @@ from models.auditoria_model import AuditoriaModel
 @jwt_required()
 def buscar_auditoria_controller():
     try:
-        limite = request.args.get("limite", default=50, type=int)
+        # Ausente ou inválido vira 50; fora de 1..200 é ajustado para o extremo.
+        limite = max(1, min(request.args.get("limite", default=50, type=int), 200))
         registros = AuditoriaModel.listar(limite=limite)
         return jsonify(registros), 200
     except Exception:
