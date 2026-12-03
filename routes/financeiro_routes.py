@@ -5,6 +5,7 @@ from controllers.financeiro_planos_controller import (
     buscar_plano_controller, atualizar_plano_controller,
     desativar_plano_controller, listar_vinculos_controller,
     trocar_plano_controller, cancelar_vinculo_controller,
+    listar_alertas_planos_controller, renovar_vinculo_controller,
 )
 from extensions.n8n_auth import n8n_api_key_required
 from extensions.perfis import perfil_requerido, PERFIS_GESTAO
@@ -24,6 +25,21 @@ def listar_planos():
 @perfil_requerido(*PERFIS_GESTAO)
 def criar_plano():
     return criar_plano_controller()
+
+@financeiros_bp.route("/financeiro/planos/alertas", methods=["GET"])
+@jwt_required()
+@perfil_requerido(*PERFIS_GESTAO)
+def listar_alertas_planos():
+    return listar_alertas_planos_controller()
+
+@financeiros_bp.route(
+    "/financeiro/alunos/<int:aluno_id>/planos/<int:vinculo_id>/renovar",
+    methods=["POST"],
+)
+@jwt_required()
+@perfil_requerido(*PERFIS_GESTAO)
+def renovar_plano_aluno(aluno_id, vinculo_id):
+    return renovar_vinculo_controller(aluno_id, vinculo_id)
 
 @financeiros_bp.route("/financeiro/planos/<int:plano_id>", methods=["GET"])
 @jwt_required()
@@ -78,6 +94,12 @@ def cancelar_plano_aluno(aluno_id, vinculo_id):
 @perfil_requerido(*PERFIS_GESTAO)
 def listar_mensalidades():
     return listar_mensalidades_controller()
+
+@financeiros_bp.route("/financeiro/alunos/<int:aluno_id>/mensalidades/abertas", methods=["GET"])
+@jwt_required()
+@perfil_requerido(*PERFIS_GESTAO)
+def listar_mensalidades_abertas(aluno_id):
+    return listar_mensalidades_abertas_controller(aluno_id)
 
 @financeiros_bp.route("/financeiro/alunos/<int:aluno_id>/pagamentos", methods=["POST"])
 @jwt_required()

@@ -37,7 +37,7 @@ CORS_ORIGINS = [
     for origem in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
     if origem.strip()
 ]
-CORS(app, origins=CORS_ORIGINS)
+CORS(app, origins=CORS_ORIGINS, expose_headers=["Idempotent-Replayed"])
 
 
 @app.before_request

@@ -1,7 +1,8 @@
 from flask import current_app, jsonify, request
 from psycopg2.errors import UniqueViolation
 
-from models.financeiro_model import ErroFinanceiro
+from controllers.financeiro_controller import usuario_financeiro_logado
+from models.financeiro_model import ErroFinanceiro, PagamentoRepetido, RecursoNaoEncontrado
 from services.financeiro_planos_service import FinanceiroPlanosService
 
 
@@ -59,7 +60,7 @@ def trocar_plano_controller(aluno_id, vinculo_id):
         )
         return jsonify(resultado), 200
     except ErroFinanceiro as erro:
-        return jsonify({"erro": str(erro)}), erro.status
+        return jsonify(erro.corpo()), erro.status
     except Exception:
         current_app.logger.exception("Erro ao trocar plano do aluno")
         return jsonify({"erro": "Não foi possível trocar o plano do aluno"}), 500
@@ -76,3 +77,35 @@ def cancelar_vinculo_controller(aluno_id, vinculo_id):
     except Exception:
         current_app.logger.exception("Erro ao cancelar plano do aluno")
         return jsonify({"erro": "Não foi possível cancelar o plano do aluno"}), 500
+
+
+def listar_alertas_planos_controller():
+    try:
+        return jsonify(FinanceiroPlanosService.listar_alertas(request.args.get("dias"))), 200
+    except ErroFinanceiro as erro:
+        return jsonify(erro.corpo()), erro.status
+    except Exception:
+        current_app.logger.exception("Erro ao listar alertas de planos")
+        return jsonify({"erro": "Não foi possível consultar os alertas de planos"}), 500
+
+
+def renovar_vinculo_controller(aluno_id, vinculo_id):
+    try:
+        # Corpo opcional: ausente usa o plano e o dia de vencimento do vínculo.
+        dados = request.get_json(silent=True) if request.get_data() else {}
+        com_pagamento = isinstance(dados, dict) and dados.get("pagamento") is not None
+        resultado = FinanceiroPlanosService.renovar_vinculo(
+            aluno_id, vinculo_id, dados,
+            usuario_id=usuario_financeiro_logado() if com_pagamento else None,
+            chave_idempotencia=request.headers.get("Idempotency-Key"),
+        )
+        if isinstance(resultado, PagamentoRepetido):
+            return jsonify(resultado), 200, {"Idempotent-Replayed": "true"}
+        return jsonify(resultado), 201
+    except ErroFinanceiro as erro:
+        return jsonify(erro.corpo()), erro.status
+    except RecursoNaoEncontrado as erro:
+        return jsonify({"erro": str(erro)}), 404
+    except Exception:
+        current_app.logger.exception("Erro ao renovar plano do aluno")
+        return jsonify({"erro": "Não foi possível renovar o plano do aluno"}), 500

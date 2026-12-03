@@ -81,6 +81,10 @@ def listar_mensalidades_controller():
     if status not in (None, "pendente", "parcial", "pago", "vencido"):
         return jsonify({"erro": "status inválido"}), 400
 
+    atrasados_texto = request.args.get("incluir_atrasados", "false")
+    if atrasados_texto not in ("true", "false"):
+        return jsonify({"erro": "incluir_atrasados deve ser true ou false"}), 400
+
     inicio = date.fromisoformat(f"{inicio_texto}-01")
     ano_fim = inicio.year + (inicio.month - 1 + meses) // 12
     mes_fim = (inicio.month - 1 + meses) % 12 + 1
@@ -88,7 +92,8 @@ def listar_mensalidades_controller():
 
     try:
         mensalidades = FinanceiroModel.listar_mensalidades(
-            inicio, fim, aluno_id, status
+            inicio, fim, aluno_id, status,
+            incluir_atrasados=atrasados_texto == "true",
         )
     except Exception:
         current_app.logger.exception("Erro ao listar mensalidades")
@@ -101,17 +106,30 @@ def listar_mensalidades_controller():
         "mensalidades": mensalidades,
     }), 200
     
+def listar_mensalidades_abertas_controller(aluno_id):
+    try:
+        return jsonify(FinanceiroService.listar_abertas(aluno_id)), 200
+    except ErroFinanceiro as erro:
+        return jsonify(erro.corpo()), erro.status
+    except Exception:
+        current_app.logger.exception("Erro ao listar mensalidades em aberto")
+        return jsonify({"erro": "Não foi possível consultar as mensalidades em aberto"}), 500
+
+
 def registrar_pagamento_controller(aluno_id):
     try:
         resultado = FinanceiroService.registrar_pagamento_service(
             aluno_id,
             request.get_json(silent=True),
-            usuario_financeiro_logado()
+            usuario_financeiro_logado(),
+            chave_idempotencia=request.headers.get("Idempotency-Key"),
         )
+        if isinstance(resultado, PagamentoRepetido):
+            return jsonify(resultado), 200, {"Idempotent-Replayed": "true"}
         return jsonify(resultado), 201
 
     except ErroFinanceiro as erro:
-        return jsonify({"erro": str(erro)}), erro.status
+        return jsonify(erro.corpo()), erro.status
 
     except Exception:
         current_app.logger.exception("Erro ao registrar pagamento")

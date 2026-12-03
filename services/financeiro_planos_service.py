@@ -1,11 +1,15 @@
 """Validações das operações de catálogo e vínculos de planos."""
 
-from datetime import date, datetime
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
-from zoneinfo import ZoneInfo
 
-from models.financeiro_model import ErroFinanceiro
+from models.financeiro_model import ErroFinanceiro, primeiro_dia_outro_mes
 from models.financeiro_planos_model import FinanceiroPlanosModel
+from services.financeiro_service import (
+    FUSO_SP, agora_sao_paulo, ajustar_inicio_ciclo, preparar_pagamento_renovacao,
+)
+
+DIAS_ALERTA_ENCERRADO = 60
 
 
 class FinanceiroPlanosService:
@@ -68,7 +72,7 @@ class FinanceiroPlanosService:
         if data.isoformat() != valor or data.day != 1:
             raise ErroFinanceiro(f"{campo} deve ser o primeiro dia do mês")
 
-        hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+        hoje = agora_sao_paulo().date()
         if data < hoje.replace(day=1):
             raise ErroFinanceiro("Não é permitido alterar meses anteriores")
         return data
@@ -86,11 +90,66 @@ class FinanceiroPlanosService:
         inicio = FinanceiroPlanosService._inicio_mes(
             dados.get("inicio_em"), "inicio_em"
         )
-        return FinanceiroPlanosModel.trocar_plano(
-            aluno_id, vinculo_id, plano_id, inicio, dia
+        inicio, ajustado = ajustar_inicio_ciclo(inicio, dia)
+        resultado = FinanceiroPlanosModel.trocar_plano(
+            aluno_id, vinculo_id, plano_id, inicio, dia, inicio_ajustado=ajustado
         )
+        return {**resultado, "inicio_em": inicio.isoformat(), "inicio_ajustado": ajustado}
 
     @staticmethod
     def cancelar_vinculo(aluno_id, vinculo_id, a_partir):
         data = FinanceiroPlanosService._inicio_mes(a_partir, "a_partir")
         return FinanceiroPlanosModel.cancelar_vinculo(aluno_id, vinculo_id, data)
+
+    @staticmethod
+    def listar_alertas(dias_texto):
+        if dias_texto is None:
+            dias_texto = "30"
+        if (len(dias_texto) > 4 or not (dias_texto.isascii() and dias_texto.isdigit())
+                or not 1 <= int(dias_texto) <= 90):
+            raise ErroFinanceiro("dias deve ser um número de 1 a 90")
+        dias = int(dias_texto)
+        hoje = agora_sao_paulo().date()
+        linhas = FinanceiroPlanosModel.listar_alertas(
+            hoje, hoje + timedelta(days=dias), hoje - timedelta(days=DIAS_ALERTA_ENCERRADO)
+        )
+        alertas = [{
+            **linha,
+            "fim_em": linha["fim_em"].isoformat(),
+            "valor_ciclo": str(linha["valor_ciclo"]),
+            "dias_restantes": (linha["fim_em"] - hoje).days,
+            "alerta": "encerrado" if linha["fim_em"] < hoje else "vencendo",
+        } for linha in linhas]
+        return {"dias": dias, "total": len(alertas), "alertas": alertas}
+
+    @staticmethod
+    def renovar_vinculo(aluno_id, vinculo_id, dados, usuario_id=None, chave_idempotencia=None):
+        if not isinstance(dados, dict):
+            raise ErroFinanceiro("Envie os dados da renovação em JSON")
+        plano_id = dados.get("plano_id")
+        dia = dados.get("dia_vencimento")
+        if plano_id is not None and (type(plano_id) is not int or plano_id <= 0):
+            raise ErroFinanceiro("plano_id inválido")
+        if dia is not None and (type(dia) is not int or not 1 <= dia <= 28):
+            raise ErroFinanceiro("dia_vencimento deve estar entre 1 e 28")
+
+        pagamento = None
+        if dados.get("pagamento") is not None:
+            pagamento = preparar_pagamento_renovacao(
+                aluno_id, vinculo_id, plano_id, dia, dados["pagamento"],
+                usuario_id, chave_idempotencia,
+            )
+
+        def inicio_natural(fim_em, quando):
+            inicio = fim_em + timedelta(days=1)
+            if inicio.day != 1:  # o ciclo sempre começa no dia 1
+                inicio = primeiro_dia_outro_mes(inicio, 1)
+            return max(inicio, quando.astimezone(FUSO_SP).date().replace(day=1))
+
+        def calcular_inicio(fim_em, dia_vencimento):
+            return ajustar_inicio_ciclo(inicio_natural(fim_em, agora_sao_paulo()), dia_vencimento)
+
+        return FinanceiroPlanosModel.renovar_vinculo(
+            aluno_id, vinculo_id, plano_id, dia, calcular_inicio,
+            pagamento=pagamento, inicio_natural=inicio_natural,
+        )

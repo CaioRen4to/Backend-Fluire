@@ -1,8 +1,160 @@
 from decimal import Decimal, InvalidOperation
-from models.financeiro_model import FinanceiroModel, ErroFinanceiro, resumo_financeiro
-from datetime import date, datetime, timedelta
+from models.financeiro_model import (
+    FinanceiroModel, ErroFinanceiro, primeiro_dia_outro_mes, resumo_financeiro,
+)
+from datetime import date, datetime, time, timedelta
+import hashlib
+import json
 import re
 from zoneinfo import ZoneInfo
+
+FUSO_SP = ZoneInfo("America/Sao_Paulo")
+MAX_DIAS_RETROATIVOS = 90
+TOLERANCIA_RELOGIO = timedelta(minutes=5)
+MEIOS_PAGAMENTO = ("pix", "boleto", "dinheiro", "cartao", "outro")
+PADRAO_DATA = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+PADRAO_DATA_HORA = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?(Z|[+-][0-9]{2}:[0-9]{2})"
+)
+PADRAO_UUID_V4 = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+)
+
+
+def agora_sao_paulo():
+    return datetime.now(FUSO_SP)
+
+
+def ajustar_inicio_ciclo(inicio_em, dia_vencimento):
+    """
+    Contrato no mês atual com o vencimento já passado começa no mês seguinte,
+    para a 1ª parcela não nascer vencida. Retorna (inicio_em, ajustado).
+    """
+    hoje = agora_sao_paulo().date()
+    if inicio_em == hoje.replace(day=1) and dia_vencimento < hoje.day:
+        return primeiro_dia_outro_mes(inicio_em, 1), True
+    return inicio_em, False
+
+
+def _recebido_em_invalido():
+    return ErroFinanceiro(
+        "recebido_em deve ser AAAA-MM-DD ou data e hora ISO 8601 com fuso",
+        400, "RECEBIDO_EM_INVALIDO"
+    )
+
+
+def _interpretar_recebido_em(texto):
+    """
+    Confere o formato já; devolve a função que valida o prazo e define o valor
+    a gravar (None = NOW() do banco).
+    """
+    if texto is None:
+        return None
+    if not isinstance(texto, str):
+        raise _recebido_em_invalido()
+    try:
+        if PADRAO_DATA.fullmatch(texto):
+            valor = date.fromisoformat(texto)
+        elif PADRAO_DATA_HORA.fullmatch(texto):
+            valor = datetime.fromisoformat(texto)
+        else:
+            raise _recebido_em_invalido()
+    except ValueError:
+        raise _recebido_em_invalido() from None
+
+    def resolver():
+        agora = agora_sao_paulo()
+        hoje = agora.date()
+        limite = hoje - timedelta(days=MAX_DIAS_RETROATIVOS)
+        com_hora = isinstance(valor, datetime)
+        if (valor > agora + TOLERANCIA_RELOGIO) if com_hora else (valor > hoje):
+            raise ErroFinanceiro(
+                "A data do recebimento não pode estar no futuro", 422, "RECEBIDO_EM_FUTURO"
+            )
+        inicio_limite = datetime.combine(limite, time.min, tzinfo=FUSO_SP)
+        if valor < (inicio_limite if com_hora else limite):
+            raise ErroFinanceiro(
+                f"A data do recebimento não pode ter mais de {MAX_DIAS_RETROATIVOS} dias",
+                422, "RECEBIDO_EM_MUITO_ANTIGO"
+            )
+        if com_hora:
+            return valor
+        if valor == hoje:
+            return None  # antes das 12h, o meio-dia de hoje ficaria no futuro
+        return datetime.combine(valor, time(12, 0), tzinfo=FUSO_SP)
+
+    return resolver
+
+
+def _validar_meio(meio):
+    if meio not in MEIOS_PAGAMENTO:
+        raise ErroFinanceiro("Meio de pagamento inválido")
+    return meio
+
+
+def _validar_observacao(observacao):
+    if observacao is not None and not isinstance(observacao, str):
+        raise ErroFinanceiro("observacao deve ser um texto")
+    return observacao
+
+
+def preparar_pagamento_renovacao(aluno_id, vinculo_id, plano_id, dia_vencimento,
+                                 dados, usuario_id, chave_idempotencia):
+    """Bloco "pagamento" da renovação, com as mesmas regras do registro avulso."""
+    chave = _validar_chave_idempotencia(chave_idempotencia)
+    if not isinstance(dados, dict):
+        raise ErroFinanceiro("pagamento deve ser um objeto JSON")
+    meio = _validar_meio(dados.get("meio"))
+    observacao = _validar_observacao(dados.get("observacao"))
+    quitar = dados.get("quitar")
+    if quitar is None:
+        quitar = "primeira"
+    if quitar not in ("primeira", "todas"):
+        raise ErroFinanceiro("quitar deve ser primeira ou todas", 400, "QUITAR_INVALIDO")
+    recebido_em = dados.get("recebido_em")
+    resolver = _interpretar_recebido_em(recebido_em)
+
+    # "operacao" impede que a chave de um pagamento avulso sirva para renovar.
+    hash_payload = _hash_canonico({
+        "operacao": "renovar", "aluno_id": aluno_id, "vinculo_id": vinculo_id,
+        "plano_id": plano_id, "dia_vencimento": dia_vencimento, "meio": meio,
+        "recebido_em": recebido_em, "observacao": observacao, "quitar": quitar,
+    }) if chave else None
+
+    return {
+        "meio": meio, "observacao": observacao, "quitar": quitar, "usuario_id": usuario_id,
+        "resolver_recebido_em": resolver, "chave": chave, "hash_payload": hash_payload,
+    }
+
+
+def _hash_canonico(conteudo):
+    canonico = json.dumps(conteudo, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonico.encode("utf-8")).hexdigest()
+
+
+def _validar_chave_idempotencia(chave):
+    if chave is None:
+        return None
+    chave = chave.lower()
+    if not PADRAO_UUID_V4.fullmatch(chave):
+        raise ErroFinanceiro(
+            "Idempotency-Key deve ser um UUID v4", 400, "IDEMPOTENCY_KEY_INVALIDA"
+        )
+    return chave
+
+
+def _hash_pagamento(aluno_id, meio, valor_total, itens, observacao, recebido_em):
+    return _hash_canonico({
+        "aluno_id": aluno_id,
+        "meio": meio,
+        "valor_informado": str(valor_total),
+        "mensalidades": [
+            [item["mensalidade_id"], str(item["valor_alocado"])]
+            for item in sorted(itens, key=lambda item: item["mensalidade_id"])
+        ],
+        "observacao": observacao,
+        "recebido_em": recebido_em,
+    })
 
 class FinanceiroService:
     @staticmethod
@@ -46,11 +198,38 @@ class FinanceiroService:
         )
         
     @staticmethod
+    def listar_abertas(aluno_id):
+        resultado = FinanceiroModel.listar_abertas(aluno_id)
+        if resultado is None:
+            raise ErroFinanceiro("Aluno não encontrado", 404)
+        linhas, vinculo = resultado
+        mes_atual = agora_sao_paulo().date().replace(day=1)
+        mensalidades = [{
+            **linha,
+            "atraso_anterior": linha["competencia"] < mes_atual and linha["status_pagamento"] == "vencido",
+            "futura": linha["competencia"] > mes_atual,
+        } for linha in linhas]
+        if vinculo is not None:
+            vinculo = {
+                **vinculo,
+                "valor_ciclo": str(vinculo["valor_ciclo"]),
+                "fim_em": vinculo["fim_em"].isoformat() if vinculo["fim_em"] else None,
+            }
+        return {
+            "aluno_id": aluno_id,
+            "total": len(mensalidades),
+            "mensalidades": mensalidades,
+            "ultimo_vinculo": vinculo,
+        }
+
+    @staticmethod
     def contratar_aluno(aluno_id, dados):
         plano_id, inicio_em, dia_vencimento = FinanceiroService.validar_contrato(dados)
-        return FinanceiroModel.contratar_aluno(
+        inicio_em, ajustado = ajustar_inicio_ciclo(inicio_em, dia_vencimento)
+        contrato = FinanceiroModel.contratar_aluno(
             aluno_id, plano_id, inicio_em, dia_vencimento
         )
+        return {**contrato, "inicio_em": inicio_em.isoformat(), "inicio_ajustado": ajustado}
 
     @staticmethod
     def validar_contrato(dados):
@@ -103,13 +282,13 @@ class FinanceiroService:
 
 
     @staticmethod
-    def registrar_pagamento_service(aluno_id, dados, usuario_id):
+    def registrar_pagamento_service(aluno_id, dados, usuario_id, chave_idempotencia=None):
+        chave = _validar_chave_idempotencia(chave_idempotencia)
+
         if not isinstance(dados, dict):
             raise ErroFinanceiro("Envie um JSON válido")
 
-        meio = dados.get("meio")
-        if meio not in ("pix", "boleto", "dinheiro", "cartao", "outro"):
-            raise ErroFinanceiro("Meio de pagamento inválido")
+        meio = _validar_meio(dados.get("meio"))
 
         valor_total = FinanceiroService._valor_monetario(dados.get("valor_informado"))
         mensalidades = dados.get("mensalidades")
@@ -154,12 +333,18 @@ class FinanceiroService:
                 "ao valor informado"
             )
 
-        observacao = dados.get("observacao")
-        if observacao is not None and not isinstance(observacao, str):
-            raise ErroFinanceiro("observacao deve ser um texto")
+        observacao = _validar_observacao(dados.get("observacao"))
+
+        recebido_em = dados.get("recebido_em")
+        resolver_recebido_em = _interpretar_recebido_em(recebido_em)
+        hash_payload = _hash_pagamento(
+            aluno_id, meio, valor_total, itens, observacao, recebido_em
+        ) if chave else None
 
         return FinanceiroModel.registrar_pagamento(
-            aluno_id, meio, valor_total, itens, observacao, usuario_id
+            aluno_id, meio, valor_total, itens, observacao, usuario_id,
+            resolver_recebido_em=resolver_recebido_em,
+            chave=chave, hash_payload=hash_payload,
         )
     
     @staticmethod

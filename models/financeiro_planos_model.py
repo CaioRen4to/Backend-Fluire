@@ -3,8 +3,13 @@
 from datetime import timedelta
 from decimal import Decimal
 
+from psycopg2.errors import UniqueViolation
+
 from config.database import get_connection
-from models.financeiro_model import ErroFinanceiro, primeiro_dia_outro_mes
+from models.financeiro_model import (
+    ContratoSobreposto, ErroFinanceiro, FinanceiroModel, PagamentoRepetido,
+    primeiro_dia_outro_mes,
+)
 
 
 class FinanceiroPlanosModel:
@@ -198,13 +203,24 @@ class FinanceiroPlanosModel:
         }
 
     @staticmethod
-    def trocar_plano(aluno_id, vinculo_id, plano_id, inicio_em, dia_vencimento):
+    def trocar_plano(aluno_id, vinculo_id, plano_id, inicio_em, dia_vencimento,
+                     inicio_ajustado=False):
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
                 vinculo = FinanceiroPlanosModel._bloquear_vinculo(
                     cursor, aluno_id, vinculo_id
                 )
+                # Último mês do vínculo: o pedido era válido, mas o ajuste do
+                # vencimento levou o início para depois do término.
+                if (inicio_ajustado and vinculo["fim_em"] is not None
+                        and inicio_em > vinculo["fim_em"]
+                        and primeiro_dia_outro_mes(inicio_em, -1) <= vinculo["fim_em"]):
+                    raise ErroFinanceiro(
+                        "O vencimento deste mês já passou e o plano atual termina antes "
+                        "do próximo ciclo. Use a renovação do plano.",
+                        409, "USAR_RENOVACAO"
+                    )
                 if inicio_em < vinculo["inicio_em"] or (
                     vinculo["fim_em"] is not None and inicio_em > vinculo["fim_em"]
                 ):
@@ -279,6 +295,235 @@ class FinanceiroPlanosModel:
                 "a_partir": a_partir.isoformat(),
                 "mensalidades_canceladas": ids,
             }
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    @staticmethod
+    def listar_alertas(hoje, fim_ate, encerrado_desde):
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                # valor_ciclo é o atual do plano: é o que a renovação vai cobrar.
+                cursor.execute("""
+                    SELECT
+                        ap.id AS aluno_plano_id,
+                        ap.aluno_id,
+                        a.nome AS aluno_nome,
+                        ap.plano_id,
+                        pl.nome AS plano_nome,
+                        pl.ativo AS plano_ativo,
+                        ap.fim_em,
+                        pl.valor_ciclo,
+                        ap.dia_vencimento
+                    FROM public.aluno_planos AS ap
+                    JOIN public.alunos AS a ON a.id = ap.aluno_id
+                    JOIN public.planos AS pl ON pl.id = ap.plano_id
+                    WHERE (
+                        (ap.situacao = 'ativo' AND ap.fim_em BETWEEN %s AND %s)
+                        OR (
+                            ap.situacao IN ('ativo', 'encerrado')
+                            AND ap.fim_em < %s AND ap.fim_em >= %s
+                        )
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM public.aluno_planos AS novo
+                        WHERE novo.aluno_id = ap.aluno_id
+                          AND novo.id <> ap.id
+                          AND novo.situacao <> 'cancelado'
+                          AND novo.inicio_em > ap.fim_em
+                    )
+                    ORDER BY ap.fim_em, a.nome, ap.id
+                """, (hoje, fim_ate, hoje, encerrado_desde))
+                return cursor.fetchall()
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _renovacao_repetida(cursor, aluno_id, vinculo_id, pagamento, inicio_natural):
+        """None se a chave é nova; a resposta original, remontada do banco, num reenvio."""
+        recibo = FinanceiroModel._buscar_pagamento_repetido(
+            cursor, aluno_id, pagamento["chave"], pagamento["hash_payload"]
+        )
+        if recibo is None:
+            return None
+        cursor.execute("""
+            SELECT ap.id, ap.plano_id, ap.inicio_em, ap.fim_em, ap.valor_ciclo,
+                   antigo.fim_em AS fim_anterior, p.validado_em
+            FROM public.pagamento_mensalidades AS pm
+            JOIN public.mensalidades AS m ON m.id = pm.mensalidade_id
+            JOIN public.aluno_planos AS ap ON ap.id = m.aluno_plano_id
+            JOIN public.pagamentos AS p ON p.id = pm.pagamento_id
+            JOIN public.aluno_planos AS antigo ON antigo.id = %s
+            WHERE pm.pagamento_id = %s
+            LIMIT 1
+        """, (vinculo_id, recibo["id"]))
+        novo = cursor.fetchone()
+        cursor.execute("""
+            SELECT id, competencia, vencimento, valor
+            FROM public.mensalidades
+            WHERE aluno_plano_id = %s
+            ORDER BY competencia, id
+        """, (novo["id"],))
+        contrato = {
+            "aluno_plano_id": novo["id"],
+            "aluno_id": aluno_id,
+            "plano_id": novo["plano_id"],
+            "inicio_em": novo["inicio_em"].isoformat(),
+            "fim_em": novo["fim_em"].isoformat(),
+            "valor_ciclo": str(novo["valor_ciclo"]),
+            "mensalidades": [{
+                "id": linha["id"],
+                "competencia": linha["competencia"].isoformat(),
+                "vencimento": linha["vencimento"].isoformat(),
+                # mesmo formato gerado na contratação
+                "valor": str(Decimal(int(linha["valor"] * 100)) / Decimal(100)),
+            } for linha in cursor.fetchall()],
+            # não é gravado: o início foi adiado se passou do início natural na época
+            "inicio_ajustado": novo["inicio_em"] > inicio_natural(
+                novo["fim_anterior"], novo["validado_em"]
+            ),
+            "renovado_de": vinculo_id,
+        }
+        return PagamentoRepetido(
+            {**contrato, "contrato": contrato, "pagamento": dict(recibo)}
+        )
+
+    @staticmethod
+    def _recusar_se_ha_parcelas_abertas(cursor, aluno_id):
+        cursor.execute("""
+            SELECT 1 FROM public.mensalidades AS m
+            WHERE m.aluno_id = %s AND m.situacao = 'ativa'
+              AND m.valor > COALESCE((
+                  SELECT SUM(pm.valor_alocado)
+                  FROM public.pagamento_mensalidades AS pm
+                  JOIN public.pagamentos AS p
+                    ON p.id = pm.pagamento_id AND p.aluno_id = pm.aluno_id
+                  WHERE pm.mensalidade_id = m.id AND pm.aluno_id = m.aluno_id
+                    AND p.situacao = 'confirmado'
+              ), 0)
+            LIMIT 1
+        """, (aluno_id,))
+        if cursor.fetchone() is not None:
+            raise ErroFinanceiro(
+                "O aluno ainda tem mensalidades em aberto. Quite-as antes de "
+                "renovar com pagamento.", 409, "HA_PARCELAS_ABERTAS"
+            )
+
+    @staticmethod
+    def _pagar_ciclo(cursor, aluno_id, contrato, pagamento, recebido_em):
+        cobraveis = [
+            parcela for parcela in contrato["mensalidades"] if Decimal(parcela["valor"]) > 0
+        ]
+        if pagamento["quitar"] == "primeira":
+            cobraveis = cobraveis[:1]
+        if not cobraveis:
+            raise ErroFinanceiro(
+                "O plano não tem valor a cobrar. Renove sem o bloco de pagamento.",
+                422, "SEM_VALOR_A_PAGAR"
+            )
+        itens = sorted(({
+            "mensalidade_id": parcela["id"],
+            "valor_alocado": Decimal(parcela["valor"]).quantize(Decimal("0.01")),
+        } for parcela in cobraveis), key=lambda item: item["mensalidade_id"])
+        return FinanceiroModel.registrar_pagamento_no_cursor(
+            cursor, aluno_id, pagamento["meio"],
+            sum(item["valor_alocado"] for item in itens), itens,
+            pagamento["observacao"], pagamento["usuario_id"], recebido_em,
+            pagamento["chave"], pagamento["hash_payload"],
+        )
+
+    @staticmethod
+    def renovar_vinculo(aluno_id, vinculo_id, plano_id, dia_vencimento, calcular_inicio,
+                        pagamento=None, inicio_natural=None):
+        """calcular_inicio(fim_em, dia_vencimento) -> (inicio_em, inicio_ajustado)."""
+        connection = get_connection()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT id FROM public.alunos WHERE id = %s FOR UPDATE", (aluno_id,))
+                if cursor.fetchone() is None:
+                    raise ErroFinanceiro("Aluno não encontrado", 404)
+                # Antes das conferências: num reenvio a renovação já existe.
+                if pagamento and pagamento["chave"]:
+                    repetida = FinanceiroPlanosModel._renovacao_repetida(
+                        cursor, aluno_id, vinculo_id, pagamento, inicio_natural
+                    )
+                    if repetida is not None:
+                        connection.rollback()
+                        return repetida
+                cursor.execute("""
+                    SELECT id, plano_id, fim_em, dia_vencimento, situacao
+                    FROM public.aluno_planos
+                    WHERE id = %s AND aluno_id = %s FOR UPDATE
+                """, (vinculo_id, aluno_id))
+                vinculo = cursor.fetchone()
+                if vinculo is None:
+                    raise ErroFinanceiro("Vínculo de plano não encontrado", 404)
+                if vinculo["situacao"] == "cancelado":
+                    raise ErroFinanceiro(
+                        "Um vínculo cancelado não pode ser renovado", 422, "VINCULO_CANCELADO"
+                    )
+                if vinculo["fim_em"] is None:
+                    raise ErroFinanceiro(
+                        "O vínculo não tem data de término para renovar", 422, "VINCULO_SEM_FIM"
+                    )
+                cursor.execute("""
+                    SELECT 1 FROM public.aluno_planos
+                    WHERE aluno_id = %s AND id <> %s AND situacao <> 'cancelado'
+                      AND inicio_em > %s
+                    LIMIT 1
+                """, (aluno_id, vinculo_id, vinculo["fim_em"]))
+                if cursor.fetchone() is not None:
+                    raise ErroFinanceiro("Este vínculo já foi renovado", 409, "JA_RENOVADO")
+
+                if pagamento:
+                    # Não deixa pagar o ciclo novo pulando uma parcela em aberto.
+                    FinanceiroPlanosModel._recusar_se_ha_parcelas_abertas(cursor, aluno_id)
+                    recebido_em = (pagamento["resolver_recebido_em"]()
+                                   if pagamento["resolver_recebido_em"] else None)
+
+                novo_plano_id = plano_id or vinculo["plano_id"]
+                cursor.execute("SELECT ativo FROM public.planos WHERE id = %s", (novo_plano_id,))
+                plano = cursor.fetchone()
+                if plano is None:
+                    raise ErroFinanceiro("Plano não encontrado", 404)
+                if not plano["ativo"]:
+                    raise ErroFinanceiro(
+                        "O plano está inativo. Escolha um plano ativo para renovar",
+                        422, "PLANO_INATIVO"
+                    )
+
+                dia = dia_vencimento or vinculo["dia_vencimento"]
+                inicio_em, ajustado = calcular_inicio(vinculo["fim_em"], dia)
+                try:
+                    contrato = FinanceiroModel.contratar_aluno_no_cursor(
+                        cursor, aluno_id, novo_plano_id, inicio_em, dia
+                    )
+                except ContratoSobreposto as erro:
+                    raise ErroFinanceiro(str(erro), 409, "JA_RENOVADO") from None
+                contrato["inicio_ajustado"] = ajustado
+                contrato["renovado_de"] = vinculo_id
+                if pagamento:
+                    recibo = FinanceiroPlanosModel._pagar_ciclo(
+                        cursor, aluno_id, contrato, pagamento, recebido_em
+                    )
+            connection.commit()
+            if pagamento:
+                return {**contrato, "contrato": contrato, "pagamento": recibo}
+            return contrato
+        except UniqueViolation:
+            connection.rollback()
+            if pagamento and pagamento["chave"]:
+                with connection.cursor() as cursor:
+                    repetida = FinanceiroPlanosModel._renovacao_repetida(
+                        cursor, aluno_id, vinculo_id, pagamento, inicio_natural
+                    )
+                connection.rollback()
+                if repetida is not None:
+                    return repetida
+            raise
         except Exception:
             connection.rollback()
             raise

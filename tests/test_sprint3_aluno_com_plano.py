@@ -3,7 +3,7 @@
 Dados fictícios; o banco é simulado.
 """
 import unittest
-from datetime import date
+from datetime import date, datetime
 from unittest.mock import MagicMock, patch
 
 from flask_jwt_extended import create_access_token
@@ -70,9 +70,12 @@ class RotaAlunoComPlanoTest(unittest.TestCase):
         limiter.enabled = False
         self._busca = patch.object(UsuarioModel, "buscar_usuario_id", side_effect=lambda i: USUARIOS.get(int(i)))
         self._busca.start()
+        self._hoje = patch("services.financeiro_service.agora_sao_paulo", return_value=datetime(2026, 12, 1, 9, 0))
+        self._hoje.start()
 
     def tearDown(self):
         self._busca.stop()
+        self._hoje.stop()
         limiter.enabled = True
 
     def _headers(self, usuario_id):
@@ -85,7 +88,8 @@ class RotaAlunoComPlanoTest(unittest.TestCase):
 
         self.assertEqual(resposta.status_code, 201)
         self.assertEqual(resposta.get_json()["id"], 50)
-        self.assertEqual(resposta.get_json()["plano"], CONTRATO)
+        self.assertEqual(
+            resposta.get_json()["plano"], {**CONTRATO, "inicio_em": "2026-12-01", "inicio_ajustado": False})
         criar.assert_called_once_with(
             "Aluna Ficticia", "83999999999", "aluna@exemplo.com", str(ADMIN), 3, date(2026, 12, 1), 10
         )

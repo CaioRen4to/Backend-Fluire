@@ -153,6 +153,9 @@ def _normalizar_aula_consulta(aula, alunos_lista=None, data_fallback=None):
 def _normalizar_mensalidade_consulta(m):
     valor = float(m.get("valor") or 0)
     saldo = float(m.get("saldo") if m.get("saldo") is not None else valor)
+    valor_pago = float(m.get("valor_pago") or 0)
+    # Parcela legada paga em parte: o que se exibe (e se quita) é o saldo restante.
+    valor_exibido = saldo if valor_pago > 0 and saldo > 0 else valor
     venc = m.get("vencimento")
     venc_iso = venc.isoformat()[:10] if isinstance(venc, (date, datetime)) else (str(venc)[:10] if venc else "")
     return {
@@ -164,7 +167,8 @@ def _normalizar_mensalidade_consulta(m):
         "vencimento_br": _formatar_data_br(venc_iso),
         "valor": valor,
         "saldo": saldo,
-        "valor_formatado": _formatar_moeda(valor),
+        "valor_pago": valor_pago,
+        "valor_formatado": _formatar_moeda(valor_exibido),
         "status_pagamento": m.get("status_pagamento") or "pendente",
     }
 
@@ -464,7 +468,9 @@ class ConsultorModel:
                 status = None
             inicio_janela = primeiro_dia_outro_mes(inicio_mes, -2)
             fim_janela = primeiro_dia_outro_mes(inicio_mes, 4)
-            mensalidades = FinanceiroModel.listar_mensalidades(inicio_janela, fim_janela, aluno_id, status)
+            mensalidades = FinanceiroModel.listar_mensalidades(
+                inicio_janela, fim_janela, aluno_id, status, incluir_atrasados=True
+            )
             mens_norm = [_normalizar_mensalidade_consulta(m) for m in (mensalidades or [])[:30]]
             if not mens_norm:
                 msg = "Nenhuma mensalidade encontrada para os critérios informados."
@@ -596,8 +602,14 @@ class ConsultorModel:
                 raise ConsultorError(str(err), 409) from None
             except ValueError as err:
                 raise ConsultorError(str(err), 400) from None
+            mensagem = f"O plano '{plano_nome}' foi vinculado com sucesso para {aluno_nome} (vencimento todo dia {dia_vencimento})."
+            if contrato.get("inicio_ajustado"):
+                mensagem += (
+                    f" Como o dia de vencimento deste mês já passou, a 1ª parcela foi agendada "
+                    f"para o ciclo que começa em {_formatar_data_br(contrato['inicio_em'])}."
+                )
             return {
-                "mensagem": f"O plano '{plano_nome}' foi vinculado com sucesso para {aluno_nome} (vencimento todo dia {dia_vencimento}).",
+                "mensagem": mensagem,
                 "contrato": _serializar_json_seguro(contrato),
             }
 

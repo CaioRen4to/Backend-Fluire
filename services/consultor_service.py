@@ -2,6 +2,7 @@
 import base64
 import binascii
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 import io
 import re
 import uuid
@@ -271,6 +272,53 @@ def _preparar_turma_criar_item(item, hoje_sp, nome_padrao=''):
         return None
 
 
+def _ler_valor(texto):
+    """Interpreta '150', '150.00', '150,00', '1.500' ou 'R$ 1.500,00'."""
+    texto = str(texto).replace('R$', '').strip()
+    if ',' in texto:
+        texto = texto.replace('.', '').replace(',', '.')
+    elif re.fullmatch(r'[0-9]{1,3}(\.[0-9]{3})+', texto):
+        texto = texto.replace('.', '')
+    try:
+        valor = Decimal(texto)
+    except InvalidOperation:
+        return None
+    return valor if valor.is_finite() else None
+
+
+def _conferir_valor_da_baixa(aluno_nome, valor_informado, saldo):
+    """
+    Não há pagamento parcial: a baixa é sempre do saldo integral.
+    Retorna (pode_propor, aviso). Um valor menor nunca é trocado pelo saldo,
+    pois registraria dinheiro que não foi recebido.
+    """
+    if valor_informado is None or str(valor_informado).strip() == '':
+        return True, None
+    valor = _ler_valor(valor_informado)
+    saldo_texto = _formatar_moeda(float(saldo))
+    if valor is None or valor <= 0:
+        return False, (
+            f'Não entendi o valor do pagamento de {aluno_nome}. A baixa é sempre do '
+            f'saldo integral ({saldo_texto}).'
+        )
+    if valor < saldo:
+        return False, (
+            f'Pagamento parcial não é permitido: o saldo em aberto de {aluno_nome} é '
+            f'{saldo_texto}. A baixa só pode ser feita pelo valor integral.'
+        )
+    if valor > saldo:
+        return True, (
+            f'O valor informado para {aluno_nome} é maior que o saldo; a proposta '
+            f'quita somente o saldo de {saldo_texto}.'
+        )
+    return True, None
+
+
+def _saldo_em_aberto(mensalidade):
+    saldo = mensalidade.get('saldo')
+    return Decimal(str(mensalidade.get('valor') if saldo is None else saldo)).quantize(Decimal('0.01'))
+
+
 def _preparar_proposta_lote(dados_acao, alunos_extraidos, usuario_id, hoje_sp, explicacao_ia):
     dados_acao = dados_acao if isinstance(dados_acao, dict) else {}
 
@@ -513,6 +561,7 @@ def _preparar_proposta_lote(dados_acao, alunos_extraidos, usuario_id, hoje_sp, e
 
     # 9. Pagamentos em lote
     pagamentos_registrar = []
+    avisos_pagamento = []
     inicio_mes = date(hoje_sp.year, hoje_sp.month, 1)
     for item in _limitar_lista_lote(dados_acao.get('pagamentos_registrar'), 'pagamentos'):
         if not isinstance(item, dict):
@@ -536,6 +585,7 @@ def _preparar_proposta_lote(dados_acao, alunos_extraidos, usuario_id, hoje_sp, e
                 primeiro_dia_outro_mes(inicio_mes, 6),
                 encontrado['id'],
                 None,
+                incluir_atrasados=True,
             )
             abertas = [m for m in mens if m.get('status_pagamento') in ('vencido', 'pendente', 'parcial')]
             if abertas:
@@ -543,19 +593,17 @@ def _preparar_proposta_lote(dados_acao, alunos_extraidos, usuario_id, hoje_sp, e
                 mensalidade_id = m['id']
                 plano_nome = m.get('plano_nome') or 'Mensalidade'
                 venc_br = _formatar_data_br(m.get('vencimento'))
-                saldo = float(m.get('saldo') or m.get('valor') or 0)
-                valor_raw = item.get('valor')
-                try:
-                    valor_num = float(str(valor_raw).replace('R$', '').replace(',', '.').strip()) if valor_raw else saldo
-                    if valor_num <= 0 or valor_num > saldo:
-                        valor_num = saldo
-                except (ValueError, TypeError):
-                    valor_num = saldo
+                saldo = _saldo_em_aberto(m)
+                pode_propor, aviso = _conferir_valor_da_baixa(
+                    encontrado['nome'], item.get('valor'), saldo
+                )
+                if aviso:
+                    avisos_pagamento.append(aviso)
+                if not pode_propor:
+                    continue
+                valor_num = saldo
         if valor_num is None and item.get('valor'):
-            try:
-                valor_num = float(str(item.get('valor')).replace('R$', '').replace(',', '.').strip())
-            except (ValueError, TypeError):
-                valor_num = None
+            valor_num = _ler_valor(item.get('valor'))
         pagamentos_registrar.append({
             'aluno_id': encontrado['id'] if encontrado else None,
             'aluno_nome': encontrado['nome'] if encontrado else aluno_nome_raw,
@@ -563,7 +611,7 @@ def _preparar_proposta_lote(dados_acao, alunos_extraidos, usuario_id, hoje_sp, e
             'plano_nome': plano_nome,
             'vencimento': venc_br,
             'valor': f'{valor_num:.2f}' if valor_num is not None else '',
-            'valor_formatado': _formatar_moeda(valor_num) if valor_num is not None else 'A confirmar',
+            'valor_formatado': _formatar_moeda(float(valor_num)) if valor_num is not None else 'A confirmar',
             'meio': meio,
             'observacao': (item.get('observacao') or '').strip() or 'Registrado via FluirIA',
         })
@@ -603,17 +651,34 @@ def _preparar_proposta_lote(dados_acao, alunos_extraidos, usuario_id, hoje_sp, e
     if pagamentos_registrar:
         partes.append(f'{len(pagamentos_registrar)} pagamento(s)')
 
+    aviso_lote = ' '.join(avisos_pagamento) or None
     if not partes:
-        return None, None
+        return None, aviso_lote
 
     resumo = ', '.join(partes)
     fallback_exp = f'Preparei um lote com {resumo} para sua revisão. Confirma a execução dessas ações?'
-    explicacao = limpar_termos_tecnicos(explicacao_ia, fallback_exp)
+    # Com pagamentos (ou aviso sobre eles), o texto da IA não é usado: pode citar outro valor.
+    if pagamentos_registrar or aviso_lote:
+        explicacao = fallback_exp
+        if pagamentos_registrar:
+            # Só soma o que tem parcela localizada, ou seja, o que será gravado.
+            total = sum(
+                (Decimal(p['valor']) for p in pagamentos_registrar if p['mensalidade_id']),
+                Decimal('0'),
+            )
+            explicacao += f' Total dos pagamentos a registrar: {_formatar_moeda(float(total))}.'
+            sem_parcela = sum(1 for p in pagamentos_registrar if not p['mensalidade_id'])
+            if sem_parcela:
+                explicacao += f' {sem_parcela} pagamento(s) sem mensalidade localizada não entram no total.'
+        if aviso_lote:
+            explicacao += f' {aviso_lote}'
+    else:
+        explicacao = limpar_termos_tecnicos(explicacao_ia, fallback_exp)
     tipo_final = 'matricular_alunos' if (len(partes) == 1 and matriculas) else 'executar_lote'
     proposta = ConsultorModel.criar_proposta(
         usuario_id, dados_lote, tipo_acao=tipo_final, explicacao_humana=explicacao
     )
-    return proposta, None
+    return proposta, aviso_lote
 
 
 def preparar_mensagem(dados, usuario_id):
@@ -646,14 +711,16 @@ def preparar_mensagem(dados, usuario_id):
         return {'mensagem': bloqueio, 'proposta': None, 'uso': response.get('uso', {})}
 
     if acao in ('executar_lote', 'matricular_alunos') or tem_lote_em_dados:
-        proposta, _ = _preparar_proposta_lote(
+        proposta, aviso_lote = _preparar_proposta_lote(
             dados_acao,
             response.get('alunos') or [],
             usuario_id,
             hoje_sp,
             response.get('explicacao'),
         )
-        if not proposta:
+        if aviso_lote:
+            response['mensagem'] = aviso_lote
+        elif not proposta:
             response['mensagem'] = 'Não consegui identificar os itens completos do lote. Poderia detalhar os nomes ou horários desejados?'
 
     elif acao == 'cadastrar_alunos':
@@ -970,20 +1037,22 @@ def preparar_mensagem(dados, usuario_id):
                     primeiro_dia_outro_mes(inicio_mes, 6),
                     aluno['id'],
                     None,
+                    incluir_atrasados=True,
                 )
                 abertas = [m for m in mensalidades if m.get('status_pagamento') in ('vencido', 'pendente', 'parcial')]
                 if not abertas:
                     response['mensagem'] = f"{aluno['nome']} não possui mensalidades em aberto no momento."
                 else:
                     mensalidade = abertas[0]
-                    saldo_atual = float(mensalidade.get('saldo') or mensalidade.get('valor') or 0)
-                    valor_raw = dados_acao.get('valor')
-                    try:
-                        valor_num = float(str(valor_raw).replace('R$', '').replace(',', '.').strip()) if valor_raw else saldo_atual
-                        if valor_num <= 0 or valor_num > saldo_atual:
-                            valor_num = saldo_atual
-                    except (ValueError, TypeError):
-                        valor_num = saldo_atual
+                    saldo_atual = _saldo_em_aberto(mensalidade)
+                    pode_propor, aviso = _conferir_valor_da_baixa(
+                        aluno['nome'], dados_acao.get('valor'), saldo_atual
+                    )
+                    if aviso:
+                        response['mensagem'] = aviso
+                    if not pode_propor:
+                        return {'mensagem': aviso, 'proposta': None, 'uso': response.get('uso', {})}
+                    valor_num = saldo_atual
                     meio = (dados_acao.get('meio') or 'pix').strip().lower()
                     if meio in ('cartão', 'cartao de credito', 'cartão de crédito', 'debito', 'débito'):
                         meio = 'cartao'
@@ -997,15 +1066,16 @@ def preparar_mensagem(dados, usuario_id):
                         'plano_nome': mensalidade.get('plano_nome') or 'Mensalidade',
                         'vencimento': venc_br,
                         'valor': f"{valor_num:.2f}",
-                        'valor_formatado': _formatar_moeda(valor_num),
+                        'valor_formatado': _formatar_moeda(float(valor_num)),
                         'meio': meio,
                         'observacao': (dados_acao.get('observacao') or '').strip() or 'Registrado via FluirIA',
                     }
                     fallback_exp = (
-                        f"Vou registrar o pagamento de {_formatar_moeda(valor_num)} via {meio.upper()} "
+                        f"Vou registrar o pagamento de {_formatar_moeda(float(valor_num))} via {meio.upper()} "
                         f"referente à mensalidade de {aluno['nome']} (vencimento {venc_br}). Você confirma?"
                     )
-                    explicacao = limpar_termos_tecnicos(response.get('explicacao'), fallback_exp)
+                    # Texto fixo: o valor exibido é sempre o que será gravado.
+                    explicacao = f"{fallback_exp} {aviso}" if aviso else fallback_exp
                     proposta = ConsultorModel.criar_proposta(
                         usuario_id, dados_proposta, tipo_acao='registrar_pagamento', explicacao_humana=explicacao
                     )

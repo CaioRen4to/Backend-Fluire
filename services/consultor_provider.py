@@ -133,7 +133,7 @@ VALORES VÁLIDOS PARA "acao":
     - "dados_acao": {
         "aluno_nome": "Nome do aluno",
         "meio": "pix" | "dinheiro" | "cartao" | "boleto" | "outro",
-        "valor": "Valor pago (opcional, se vazio quita o saldo da mensalidade em aberto)",
+        "valor": "Somente o valor que o usuário disser, sem alterar (opcional). Não existe pagamento parcial: a baixa é sempre do saldo integral; deixe vazio se nenhum valor for citado",
         "observacao": "Observação opcional"
       }.
 

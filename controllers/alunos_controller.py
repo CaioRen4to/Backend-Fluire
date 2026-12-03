@@ -2,7 +2,7 @@ from flask import request, jsonify, current_app
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from models.alunos_model import *
 from models.financeiro_model import ContratoSobreposto, RecursoNaoEncontrado
-from services.financeiro_service import FinanceiroService
+from services.financeiro_service import FinanceiroService, ajustar_inicio_ciclo
 from extensions.perfis import PERFIS_GESTAO, perfil_usuario_logado
 from utils.validacao import ErroValidacao, validar_email, validar_nome, validar_telefone
 
@@ -46,6 +46,8 @@ def _criar_aluno_com_plano(nome, telefone, email, usuario_logado_id, plano):
     except ValueError as e:
         return jsonify({"erro": str(e), "campo": "plano"}), 400
 
+    inicio_em, inicio_ajustado = ajustar_inicio_ciclo(inicio_em, dia_vencimento)
+
     try:
         aluno_id, contrato = AlunosModel.criar_aluno_com_plano(
             nome, telefone, email, usuario_logado_id, plano_id, inicio_em, dia_vencimento
@@ -58,6 +60,7 @@ def _criar_aluno_com_plano(nome, telefone, email, usuario_logado_id, plano):
         current_app.logger.exception("Erro ao criar aluno com plano")
         return jsonify({"erro": "Não foi possível criar o aluno com o plano. Nada foi gravado."}), 500
 
+    contrato = {**contrato, "inicio_em": inicio_em.isoformat(), "inicio_ajustado": inicio_ajustado}
     return jsonify({"mensagem": "Aluno criado com plano", "id": aluno_id, "plano": contrato}), 201
 
 
