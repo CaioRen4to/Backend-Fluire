@@ -1,4 +1,4 @@
-"""OpenAI-compatible NVIDIA transport. The model cannot execute actions directly."""
+"""OpenAI-compatible transport (Gemini or NVIDIA). The model cannot execute actions directly."""
 from datetime import datetime
 import io
 import json
@@ -195,21 +195,90 @@ MODELOS_DESCONTINUADOS = {
 }
 
 
-def configuracao():
-    chave = config('CONSULTOR_API_KEY') or config('NVIDIA_API_KEY') or config('NVIDIA_KEY')
-    base = config('CONSULTOR_BASE_URL', 'https://integrate.api.nvidia.com/v1')
-    modelo = config('CONSULTOR_MODEL', 'nvidia/nemotron-3.5-super-vl-120b-a12b')
-    if isinstance(modelo, str) and modelo.strip() in MODELOS_DESCONTINUADOS:
-        modelo = MODELOS_DESCONTINUADOS[modelo.strip()]
-    if not isinstance(chave, str) or not chave.strip():
-        raise ConsultorError('A chave da IA ainda não foi configurada no servidor.', 503)
-    if not isinstance(base, str) or not isinstance(modelo, str) or not modelo.strip():
+PROVEDORES = {
+    'gemini': {'base': 'https://generativelanguage.googleapis.com/v1beta/openai', 'modelo': 'gemini-3.5-flash-lite'},
+    'nvidia': {'base': 'https://integrate.api.nvidia.com/v1', 'modelo': 'nvidia/nemotron-3.5-super-vl-120b-a12b'},
+}
+HOST_GEMINI = 'generativelanguage.googleapis.com'
+
+
+def _texto(nome):
+    """Valor sem espaços; variável vazia (ex.: repassada pelo compose) conta como ausente."""
+    valor = config(nome)
+    if valor is None:
+        return ''
+    if not isinstance(valor, str):
         raise ConsultorError('A configuração da IA no servidor é inválida.', 503)
-    parsed = urlsplit(base)
+    return valor.strip()
+
+
+def _host(url):
+    try:
+        return urlsplit(url).hostname or ''
+    except ValueError:
+        return ''
+
+
+def configuracao():
+    """Escolhe o provedor e devolve (chave, url, modelo).
+
+    CONSULTOR_PROVIDER manda; sem ele, GEMINI_API_KEY seleciona o Gemini e a ausência
+    dela mantém a NVIDIA. A chave de um provedor nunca é enviada ao endereço do outro.
+    """
+    gemini_key = _texto('GEMINI_API_KEY')
+    provedor = _texto('CONSULTOR_PROVIDER').lower() or ('gemini' if gemini_key else 'nvidia')
+    if provedor not in PROVEDORES:
+        raise ConsultorError('O provedor de IA configurado no servidor é inválido.', 503)
+
+    base = _texto('CONSULTOR_BASE_URL')
+    modelo = _texto('CONSULTOR_MODEL')
+    if provedor == 'gemini':
+        chave = gemini_key
+        # Ambientes antigos fixam endereço/modelo da NVIDIA no .env: ignorar na troca.
+        if _host(base).endswith('.nvidia.com'):
+            base = ''
+            if '/' in modelo and not modelo.startswith('models/'):
+                modelo = ''
+        if modelo.startswith('nvidia/'):
+            modelo = ''
+    else:
+        generica = _texto('CONSULTOR_API_KEY')
+        chave = generica or _texto('NVIDIA_API_KEY') or _texto('NVIDIA_KEY')
+        # CONSULTOR_API_KEY pode ser de outro serviço: nesse caso os ajustes são respeitados.
+        if not generica:
+            if _host(base) == HOST_GEMINI:
+                base = ''
+            if modelo.startswith('gemini'):
+                modelo = ''
+
+    base = base or PROVEDORES[provedor]['base']
+    modelo = modelo or PROVEDORES[provedor]['modelo']
+    modelo = MODELOS_DESCONTINUADOS.get(modelo, modelo)
+    if not chave:
+        raise ConsultorError('A chave da IA ainda não foi configurada no servidor.', 503)
+    try:
+        parsed = urlsplit(base)
+    except ValueError:
+        raise ConsultorError('A URL da IA no servidor é inválida.', 503) from None
     if (parsed.scheme != 'https' or not parsed.hostname or parsed.username
             or parsed.password or parsed.query or parsed.fragment):
         raise ConsultorError('A URL da IA no servidor deve usar HTTPS sem credenciais.', 503)
-    return chave, base.rstrip('/') + '/chat/completions', modelo.strip()
+    url = base.rstrip('/')
+    if not url.endswith('/chat/completions'):
+        url += '/chat/completions'
+    return chave, url, modelo
+
+
+def _erro_do_servico(status):
+    """Mensagem pública por status; o corpo da resposta nunca é repassado nem registrado."""
+    if status == 429:
+        return ConsultorError('A IA atingiu o limite de uso no momento. Aguarde um pouco e tente novamente.', 429)
+    if status in (401, 403):
+        # 503 e não 401: um 401 aqui pareceria sessão expirada para o frontend.
+        return ConsultorError('O serviço de IA recusou a chave configurada no servidor. Avise o responsável pelo sistema.', 503)
+    if status >= 500:
+        return ConsultorError('O serviço de IA está com instabilidade. Nenhuma alteração foi realizada; tente novamente.', 502)
+    return ConsultorError('O serviço de IA está indisponível ou recusou a solicitação. Confira a configuração e tente novamente.', 502)
 
 
 def _limpar_json_markdown(content):
@@ -281,11 +350,15 @@ def gerar_resposta(mensagem, historico, imagem=None):
         content = [{'type': 'text', 'text': content}, {'type': 'image_url', 'image_url': {'url': imagem}}]
     messages.append({'role': 'user', 'content': content})
     payload = {'model': modelo, 'messages': messages, 'stream': False, 'max_tokens': 4096, 'temperature': 0.1}
+    if _host(url) == HOST_GEMINI:
+        # No Gemini o raciocínio consome max_tokens: pouco esforço e folga para listas grandes.
+        payload.update(max_tokens=8192, reasoning_effort='low')
     try:
         with requests.post(url, headers={'Authorization': f'Bearer {chave}', 'Accept': 'application/json'},
                            json=payload, timeout=(5, 40), allow_redirects=False, stream=True) as response:
             if response.status_code != 200:
-                raise ConsultorError('O serviço de IA está indisponível ou recusou a solicitação. Confira a configuração e tente novamente.', 502)
+                current_app.logger.warning('FluirIA: provedor respondeu status=%s', response.status_code)
+                raise _erro_do_servico(response.status_code)
             chunks, size = [], 0
             for chunk in response.iter_content(chunk_size=8192):
                 size += len(chunk)

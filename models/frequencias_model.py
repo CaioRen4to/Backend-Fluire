@@ -4,11 +4,28 @@ from config.database import get_connection
 
 # presente é BOOLEAN no PostgreSQL: True = presente, False = ausente
 
-def buscar_todas_frequencias():
+def buscar_todas_frequencias(aluno_id=None, desde=None, ate=None, limite=None):
+    condicoes, valores = [], []
+    for condicao, valor in (
+        ("aluno_id = %s", aluno_id),
+        ("data_presenca >= %s", desde),
+        ("data_presenca <= %s", ate),
+    ):
+        if valor is not None:
+            condicoes.append(condicao)
+            valores.append(valor)
+    sql = "SELECT * FROM frequencias"
+    if condicoes:
+        sql += " WHERE " + " AND ".join(condicoes)
+    sql += " ORDER BY data_presenca DESC, id DESC"
+    if limite is not None:
+        sql += " LIMIT %s"
+        valores.append(limite)
+
     connection = get_connection()
     try:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT * FROM frequencias ORDER BY data_presenca DESC, id DESC")
+            cursor.execute(sql, tuple(valores))
             return cursor.fetchall()
     finally:
         connection.close()

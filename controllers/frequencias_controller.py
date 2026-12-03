@@ -2,6 +2,7 @@ from flask import request, jsonify, current_app
 from flask_jwt_extended import jwt_required
 from services.frequencias_service import (
     todas_listar_frequencias_service,
+    montar_filtros_frequencias,
     buscar_frequencias_turma_service,
     registrar_frequencias_service,
     atualizar_frequencias_service,
@@ -20,7 +21,8 @@ def _responder_erro(erro, mensagem):
 
 def listar_frequencias_controller():
     try:
-        frequencias = todas_listar_frequencias_service()
+        filtros = montar_filtros_frequencias(request.args)
+        frequencias = todas_listar_frequencias_service(filtros)
         return jsonify(frequencias), 200
     except Exception as e:
         return _responder_erro(e, "Não foi possível listar as frequências.")

@@ -501,7 +501,8 @@ class TurmasAlunoModel:
             connection.close()
 
     @staticmethod
-    def listar_turmas_aluno():
+    def listar_turmas_aluno(ativo=None):
+        """`ativo`: True/False filtra os vínculos; None traz todos."""
         connection = get_connection()
         try:
             with connection.cursor() as cursor:
@@ -515,8 +516,10 @@ class TurmasAlunoModel:
                     FROM public.turmas_aluno ta
                     INNER JOIN public.turmas t ON ta.turma_id = t.id
                     INNER JOIN public.alunos al ON ta.aluno_id = al.id
+                    WHERE %s::boolean IS NULL OR ta.ativo = %s
                     ORDER BY t.nome, al.nome
-                    """
+                    """,
+                    (ativo, ativo),
                 )
                 rows = cursor.fetchall() or []
                 return [

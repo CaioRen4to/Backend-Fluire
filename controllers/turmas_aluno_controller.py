@@ -194,8 +194,14 @@ def remover_aluno_da_turma_controller(id=None):
 
 @jwt_required()
 def listar_turmas_aluno_controller():
+    opcoes = {"true": True, "false": False, "todos": None}
+    ativo = request.args.get("ativo", "true").strip().lower()
+    if request.args.get("todos", "").strip().lower() == "true":
+        ativo = "todos"
+    if ativo not in opcoes:
+        return jsonify({"erro": "'ativo' deve ser true, false ou todos."}), 400
     try:
-        vinculos = TurmasAlunoModel.listar_turmas_aluno()
+        vinculos = TurmasAlunoModel.listar_turmas_aluno(ativo=opcoes[ativo])
         return jsonify({
             "mensagem": "Associações listadas com sucesso" if vinculos else "Nenhuma associação encontrada",
             "total": len(vinculos),

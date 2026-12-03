@@ -32,7 +32,18 @@ services:
     environment:
       TZ: America/Sao_Paulo
       DATABASE_URL: ${DATABASE_URL}
+      # Pool de conexões por worker do gunicorn (2 workers). DB_POOL_MAX=0 desliga.
+      DB_POOL_MIN: ${DB_POOL_MIN:-1}
+      DB_POOL_MAX: ${DB_POOL_MAX:-5}
       JSECRET_KEY: ${JSECRET_KEY}
+      # FluirIA: desligada por padrão; variável vazia = padrão do provedor.
+      CONSULTOR_ENABLED: ${CONSULTOR_ENABLED:-false}
+      CONSULTOR_ALLOWED_USER_IDS: ${CONSULTOR_ALLOWED_USER_IDS:-}
+      CONSULTOR_PROVIDER: ${CONSULTOR_PROVIDER:-}
+      CONSULTOR_BASE_URL: ${CONSULTOR_BASE_URL:-}
+      CONSULTOR_MODEL: ${CONSULTOR_MODEL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
       MAIL_USERNAME: ${MAIL_USERNAME:-}
       MAIL_PASSWORD: ${MAIL_PASSWORD:-}
       N8N_API_KEY: ${N8N_API_KEY}

@@ -7,11 +7,56 @@ from models.frequencias_model import (
     atualizar_frequencia,
     deletar_frequencia,
 )
-from datetime import date
+from datetime import date, timedelta
+from services.token_reagendamento_service import agora_sao_paulo
 
 
-def todas_listar_frequencias_service():
-    return buscar_todas_frequencias()
+DIAS_JANELA_PADRAO = 60
+LIMITE_MAXIMO_FREQUENCIAS = 5000
+
+
+def _inteiro_positivo(valor, nome):
+    texto = str(valor).strip()
+    # Até 9 dígitos: cabe no INTEGER do PostgreSQL e não estoura o int().
+    if not (texto.isascii() and texto.isdigit() and len(texto) <= 9 and int(texto) > 0):
+        raise Exception(f"'{nome}' deve ser um número inteiro positivo.")
+    return int(texto)
+
+
+def _data_iso(valor, nome):
+    try:
+        if len(valor) != 10:
+            raise ValueError
+        return date.fromisoformat(valor)
+    except ValueError:
+        raise Exception(f"'{nome}' deve ser uma data no formato YYYY-MM-DD.") from None
+
+
+def montar_filtros_frequencias(parametros, hoje=None):
+    """Sem `todas=true`, aluno e período: últimos 60 dias. Fora de `todas`, há sempre limite."""
+    todas = str(parametros.get("todas", "")).strip().lower() == "true"
+    aluno_id = parametros.get("aluno_id")
+    desde = parametros.get("desde")
+    ate = parametros.get("ate")
+    limite = parametros.get("limite")
+
+    filtros = {
+        "aluno_id": None if aluno_id is None else _inteiro_positivo(aluno_id, "aluno_id"),
+        "desde": None if desde is None else _data_iso(desde, "desde"),
+        "ate": None if ate is None else _data_iso(ate, "ate"),
+        "limite": None if limite is None else min(_inteiro_positivo(limite, "limite"), LIMITE_MAXIMO_FREQUENCIAS),
+    }
+    if filtros["desde"] and filtros["ate"] and filtros["desde"] > filtros["ate"]:
+        raise Exception("'desde' não pode ser posterior a 'ate'.")
+    if not todas:
+        if filtros["aluno_id"] is None and filtros["desde"] is None and filtros["ate"] is None:
+            filtros["desde"] = (hoje or agora_sao_paulo().date()) - timedelta(days=DIAS_JANELA_PADRAO)
+        filtros["limite"] = filtros["limite"] or LIMITE_MAXIMO_FREQUENCIAS
+    return filtros
+
+
+def todas_listar_frequencias_service(filtros=None):
+    return buscar_todas_frequencias(**(filtros or {}))
 
 
 def buscar_frequencias_turma_service(turma_id, data_presenca=None):
